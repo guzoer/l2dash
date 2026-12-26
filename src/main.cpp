@@ -363,7 +363,7 @@ static bool readTouch(int &x, int &y) {
 
 static void screenOff() { asleep = true; lcd.backlight().setBrightness(0); }
 
-// Tombol wake: nyala/mati layar. Tombol boot: hanya menyalakan.
+// Tombol wake: nyala/mati layar. Tombol boot: hanya menyalakan. Sentuhan tidak menyalakan layar.
 static void buttonLoop() {
   static bool wakeDown = false, bootDown = false;
   static uint32_t lastPress = 0;
@@ -428,7 +428,7 @@ void loop() {
     lastPoll = millis();
     int x, y;
     bool t = readTouch(x, y);
-    if (t && !down) { if (asleep) wake(); else { lastTouch = millis(); tap(x, y); } }
+    if (t && !down && !asleep) { lastTouch = millis(); tap(x, y); }   // layar mati: sentuhan diabaikan
     if (t) lastTouch = millis();
     down = t;
     buttonLoop();

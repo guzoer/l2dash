@@ -21,6 +21,7 @@ Cuaca: Open-Meteo (open-meteo.com).
 v0.3: tampilan bahasa Inggris, perbaikan layar tidak menyala lagi, pilihan "Screen off".
 
 v0.4: tombol wake juga mematikan layar.
+v0.5: layar mati hanya bisa dinyalakan lewat tombol wake atau boot.
 
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 
