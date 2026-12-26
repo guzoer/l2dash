@@ -13,8 +13,8 @@ static LGFX lcd;
 static LGFX_Sprite g(&lcd);
 static Preferences prefs;
 
-static const char *PNAME[NPRAY] = {"Imsak","Subuh","Terbit","Dzuhur","Ashar","Maghrib","Isya"};
-static const char *MODE_NAME[3] = {"Senyap","Bip","Azan"};
+static const char *PNAME[NPRAY] = {"Imsak","Fajr","Sunrise","Dhuhr","Asr","Maghrib","Isha"};
+static const char *MODE_NAME[3] = {"Silent","Beep","Adhan"};
 
 struct Settings {
   int city = -1;             // -1 = Jakarta bawaan, -2 = GPS
@@ -30,6 +30,9 @@ static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
 static uint32_t lastTouch = 0, lastDraw = 0;
+static uint8_t offIdx = 1;   // layar mati setelah: 1 menit, 5 menit, atau tidak pernah
+static const uint32_t OFF_MS[3] = {60000, 300000, 0};
+static const char *OFF_NAME[3] = {"1 min", "5 min", "Never"};
 static int editY = 2026, editMo = 12, editD = 26, editH = 12, editMi = 0;
 
 static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
@@ -37,7 +40,7 @@ static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 static double curLat() { return cfg.city >= 0 ? CITIES[cfg.city].lat : cfg.city == -2 ? cfg.gpsLat : -6.1754; }
 static double curLon() { return cfg.city >= 0 ? CITIES[cfg.city].lon : cfg.city == -2 ? cfg.gpsLon : 106.8272; }
 static int curTz() { return cfg.city >= 0 ? CITIES[cfg.city].tz : cfg.city == -2 ? cfg.gpsTz : 7; }
-static String cityName() { return cfg.city >= 0 ? CITIES[cfg.city].name : cfg.city == -2 ? "Lokasi GPS" : "Jakarta"; }
+static String cityName() { return cfg.city >= 0 ? CITIES[cfg.city].name : cfg.city == -2 ? "GPS location" : "Jakarta"; }
 static const char *tzName() { int t = curTz(); return t == 7 ? "WIB" : t == 8 ? "WITA" : t == 9 ? "WIT" : ""; }
 
 // Jam sistem disimpan sebagai UTC
@@ -147,8 +150,8 @@ static void header(const String &title) {
 
 static void drawHome() {
   static const int IDX[5] = {SUBUH, DZUHUR, ASHAR, MAGHRIB, ISYA};
-  static const char *DAY[] = {"Minggu","Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"};
-  static const char *MON[] = {"Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"};
+  static const char *DAY[] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+  static const char *MON[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
   HomeData d = {};
   struct tm t = localNow();
   float v = batteryVolt();
@@ -156,7 +159,7 @@ static void drawHome() {
   if (d.battPct >= 0) snprintf(d.batt, sizeof d.batt, "%d%%", d.battPct); else strcpy(d.batt, "--%");
   snprintf(d.city, sizeof d.city, "%s", cityName().c_str());
   d.timeValid = timeValid; d.mute = cfg.mute; d.next = -1;
-  snprintf(d.date, sizeof d.date, "%s, %d %s %d", DAY[t.tm_wday], t.tm_mday, MON[t.tm_mon], t.tm_year + 1900);
+  snprintf(d.date, sizeof d.date, "%s, %s %d, %d", DAY[t.tm_wday], MON[t.tm_mon], t.tm_mday, t.tm_year + 1900);
   snprintf(d.clock, sizeof d.clock, "%02d:%02d", t.tm_hour, t.tm_min);
   int p[NPRAY]; todayTimes(t, p);
   int now = t.tm_hour * 60 + t.tm_min;
@@ -167,16 +170,16 @@ static void drawHome() {
   if (timeValid && d.next < 0) d.next = 0;   // lewat Isya: Subuh besok
   d.hasWx = net.hasWx && millis() - net.wxAt < 3UL * 3600000UL;
   d.temp = net.temp; d.code = net.code; d.rain = net.rain;
-  d.wxNote = !netSsid.length() ? "isi wifi.txt" : net.busy ? "memuat..." : "gagal";
+  d.wxNote = !netSsid.length() ? "add wifi.txt" : net.busy ? "loading..." : "failed";
   renderHome(g, d);
 }
 
 static void drawMenu() {
   header("Menu");
-  button(8, 48, 304, 40, "Jadwal Sholat");
-  button(8, 94, 304, 40, "Pilih Kota");
-  button(8, 140, 304, 40, "Pengaturan");
-  button(8, 186, 304, 40, cfg.mute ? "Bisu: AKTIF" : "Bisu: mati", cfg.mute ? C_WARN : C_CARD, cfg.mute ? C_BG : C_TXT);
+  button(8, 48, 304, 40, "Prayer Times");
+  button(8, 94, 304, 40, "Select City");
+  button(8, 140, 304, 40, "Settings");
+  button(8, 186, 304, 40, cfg.mute ? "Mute: ON" : "Mute: off", cfg.mute ? C_WARN : C_CARD, cfg.mute ? C_BG : C_TXT);
 }
 
 static void drawPrayer() {
@@ -197,23 +200,23 @@ static void drawList(const String &title, int count, std::function<String(int)> 
   int pages = (count + ROWS - 1) / ROWS;
   for (int i = 0; i < ROWS && page * ROWS + i < count; i++)
     button(4, 42 + i * 39, 312, 36, name(page * ROWS + i));
-  button(4, 202, 90, 34, "< Sblm");
+  button(4, 202, 90, 34, "< Prev");
   text(String(page + 1) + " / " + pages, 160, 219, &fonts::FreeSans9pt7b, C_DIM, middle_center);
-  button(226, 202, 90, 34, "Lanjut >");
+  button(226, 202, 90, 34, "Next >");
 }
 
 static void drawSettings() {
-  header("Pengaturan");
-  button(4, 42, 312, 34, String("Sudut Subuh: -") + cfg.fajr + (cfg.fajr == 20 ? " (Kemenag)" : " (Muhammadiyah)"));
-  button(4, 80, 154, 34, "Terang -"); button(162, 80, 154, 34, String("Terang + ") + cfg.bright * 100 / 255 + "%");
-  button(4, 118, 154, 34, "Suara -");  button(162, 118, 154, 34, String("Suara + ") + cfg.volume + "%");
-  button(4, 156, 154, 34, "Tes bip");  button(162, 156, 154, 34, "Tes azan");
-  button(4, 194, 312, 34, "Setel jam manual");
+  header("Settings");
+  button(4, 42, 312, 34, String("Fajr angle: -") + cfg.fajr + (cfg.fajr == 20 ? " (Kemenag)" : " (Muhammadiyah)"));
+  button(4, 80, 154, 34, "Bright -"); button(162, 80, 154, 34, String("Bright + ") + cfg.bright * 100 / 255 + "%");
+  button(4, 118, 154, 34, "Volume -");  button(162, 118, 154, 34, String("Volume + ") + cfg.volume + "%");
+  button(4, 156, 154, 34, "Test beep");  button(162, 156, 154, 34, "Test adhan");
+  button(4, 194, 154, 34, "Set clock"); button(162, 194, 154, 34, String("Screen off: ") + OFF_NAME[offIdx]);
 }
 
 static void drawClockSet() {
-  header("Setel jam");
-  const char *lab[5] = {"Tgl","Bln","Thn","Jam","Mnt"};
+  header("Set clock");
+  const char *lab[5] = {"Day","Mon","Year","Hour","Min"};
   int val[5] = {editD, editMo, editY, editH, editMi};
   for (int i = 0; i < 5; i++) {
     int x = 4 + i * 63;
@@ -222,14 +225,14 @@ static void drawClockSet() {
     text(String(val[i]), x + 30, 130, &fonts::FreeSansBold12pt7b, C_TXT, middle_center);
     button(x, 154, 60, 40, "-");
   }
-  button(80, 200, 160, 36, "Simpan", C_ACC);
+  button(80, 200, 160, 36, "Save", C_ACC);
 }
 
 static void drawAlert() {
-  text("Waktu", 160, 40, &fonts::FreeSans12pt7b, C_DIM, middle_center);
+  text("Time for", 160, 40, &fonts::FreeSans12pt7b, C_DIM, middle_center);
   text(PNAME[alertIdx], 160, 90, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
   text(cityName(), 160, 130, &fonts::FreeSans9pt7b, C_DIM, middle_center);
-  button(60, 170, 200, 50, "Berhenti", C_ACC);
+  button(60, 170, 200, 50, "Stop", C_ACC);
 }
 
 static void draw() {
@@ -238,8 +241,8 @@ static void draw() {
     case HOME: drawHome(); break;
     case MENU: drawMenu(); break;
     case PRAYER: drawPrayer(); break;
-    case PROV: drawList("Pilih provinsi", NPROV + 2, [](int i) {
-        return i == 0 ? String("Jakarta (bawaan)") : i == 1 ? String("Pakai GPS") : String(PROVINCES[i - 2].name); }); break;
+    case PROV: drawList("Select province", NPROV + 2, [](int i) {
+        return i == 0 ? String("Jakarta (default)") : i == 1 ? String("Use GPS") : String(PROVINCES[i - 2].name); }); break;
     case CITY: drawList(PROVINCES[selProv].name, PROVINCES[selProv].count, [](int i) {
         return String(CITIES[PROVINCES[selProv].first + i].name); }); break;
     case SETTINGS: drawSettings(); break;
@@ -300,7 +303,10 @@ static void tap(int x, int y) {
       else if (y >= 80 && y < 114) { cfg.bright = constrain(cfg.bright + (x < 160 ? -30 : 30), 30, 240); lcd.backlight().setBrightness(cfg.bright); }
       else if (y >= 118 && y < 152) { cfg.volume = constrain(cfg.volume + (x < 160 ? -10 : 10), 0, 100); codec.setVolume(cfg.volume); }
       else if (y >= 156 && y < 190) { if (x < 160) startBeep(); else if (!startMp3("/azan.mp3")) startBeep(); }
-      else if (y >= 194 && y < 228) { openClock(); break; }
+      else if (y >= 194 && y < 228) {
+        if (x < 160) { openClock(); break; }
+        offIdx = (offIdx + 1) % 3; prefs.putUChar("off", offIdx);
+      }
       save(); break;
     case CLOCKSET: {
       int i = constrain((x - 4) / 63, 0, 4);
@@ -323,7 +329,36 @@ static void tap(int x, int y) {
 
 static void wake() {
   lastTouch = millis();
-  if (asleep) { asleep = false; lcd.backlight().setBrightness(cfg.bright); dirty = true; }
+  if (asleep) {
+    asleep = false;
+    Wire.end(); Wire.begin(PIN_SDA, PIN_SCL); Wire.setClock(100000);
+    lcd.backlight().init(cfg.bright);   // siapkan ulang pengendali lampu latar
+    dirty = true;
+  }
+}
+
+// GT911 dibaca lewat Wire (bukan driver I2C kedua milik LovyanGFX); konversi koordinat tetap sama
+static bool readTouch(int &x, int &y) {
+  static bool held = false;
+  static int hx = 0, hy = 0;
+  Wire.beginTransmission(0x5D); Wire.write(0x81); Wire.write(0x4E);
+  if (Wire.endTransmission(false) || Wire.requestFrom(0x5D, 1) != 1) return held = false;
+  uint8_t st = Wire.read();
+  if (!(st & 0x80)) { x = hx; y = hy; return held; }   // belum ada data baru
+  held = false;
+  if (st & 0x0F) {
+    Wire.beginTransmission(0x5D); Wire.write(0x81); Wire.write(0x50);
+    if (!Wire.endTransmission(false) && Wire.requestFrom(0x5D, 4) == 4) {
+      lgfx::touch_point_t tp = {};
+      tp.x = Wire.read(); tp.x |= Wire.read() << 8;
+      tp.y = Wire.read(); tp.y |= Wire.read() << 8;
+      tp.size = 1;
+      lcd.convertRawXY(&tp, 1);
+      hx = tp.x; hy = tp.y; held = true;
+    }
+  }
+  i2cReg16(0x5D, 0x814E, 0);
+  x = hx; y = hy; return held;
 }
 
 static void alertLoop() {
@@ -356,6 +391,7 @@ void setup() {
   if (prefs.getBytesLength("cfg") == sizeof(cfg)) prefs.getBytes("cfg", &cfg, sizeof(cfg));
   if (cfg.city >= (int)(sizeof(CITIES) / sizeof(CITIES[0]))) cfg.city = -1;
   lcd.backlight().setBrightness(cfg.bright);
+  offIdx = prefs.getUChar("off", 1) % 3;
 
   SD_MMC.setPins(2, 3, 1);
   sdOk = SD_MMC.begin("/sdcard", true);
@@ -373,20 +409,20 @@ void loop() {
   gpsLoop();
   if (millis() - lastPoll > 30) {
     lastPoll = millis();
-    int32_t x, y;
-    bool t = lcd.getTouch(&x, &y);
+    int x, y;
+    bool t = readTouch(x, y);
     if (t && !down) { if (asleep) wake(); else { lastTouch = millis(); tap(x, y); } }
     if (t) lastTouch = millis();
     down = t;
-  }
-  if (millis() - lastSec > 500) {
-    lastSec = millis();
     bool b = !digitalRead(0) || !exRead(EX_BTN);
     if (b && !btnDown) { wake(); audioStop(); if (scr == ALERT) go(HOME); }
     btnDown = b;
+  }
+  if (millis() - lastSec > 500) {
+    lastSec = millis();
     wifiLoop();
     alertLoop();
-    if (!asleep && millis() - lastTouch > 60000 && scr != ALERT) { asleep = true; lcd.backlight().setBrightness(0); }
+    if (!asleep && OFF_MS[offIdx] && millis() - lastTouch > OFF_MS[offIdx] && scr != ALERT) { asleep = true; lcd.backlight().setBrightness(0); }
   }
   if (!asleep && (dirty || (scr == HOME && millis() - lastDraw > 10000))) draw();
   delay(playing ? 0 : 5);

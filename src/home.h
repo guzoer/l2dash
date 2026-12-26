@@ -20,16 +20,16 @@ struct HomeData {
 #define H_BLUE 0x6E5F
 
 static inline const char *wxName(int c) {
-  if (c == 0) return "Cerah";
-  if (c <= 2) return "Cerah berawan";
-  if (c == 3) return "Berawan";
-  if (c <= 48) return "Berkabut";
-  if (c <= 57) return "Gerimis";
-  if (c <= 67) return "Hujan";
-  if (c <= 77) return "Salju";
-  if (c <= 82) return "Hujan lokal";
-  if (c <= 86) return "Salju";
-  return "Hujan petir";
+  if (c == 0) return "Clear";
+  if (c <= 2) return "Partly cloudy";
+  if (c == 3) return "Cloudy";
+  if (c <= 48) return "Fog";
+  if (c <= 57) return "Drizzle";
+  if (c <= 67) return "Rain";
+  if (c <= 77) return "Snow";
+  if (c <= 82) return "Showers";
+  if (c <= 86) return "Snow";
+  return "T-storms";
 }
 
 template <class G> void wxIcon(G &g, int x, int y, int code) {
@@ -53,8 +53,8 @@ template <class G> void renderHome(G &g, const HomeData &d) {
     g.setFont(f); g.setTextColor(col); g.setTextDatum(dt); g.drawString(s, x, y);
   };
   g.fillScreen(H_BG);
-  put(d.timeValid ? d.date : "Jam belum disetel", 10, 14, &fonts::FreeSansBold9pt7b, H_YEL, middle_left);
-  if (d.mute) put("BISU", 240, 14, &fonts::FreeSans9pt7b, 0xFD20, middle_right);
+  put(d.timeValid ? d.date : "Clock not set", 10, 14, &fonts::FreeSansBold9pt7b, H_YEL, middle_left);
+  if (d.mute) put("MUTE", 240, 14, &fonts::FreeSans9pt7b, 0xFD20, middle_right);
   put(d.batt, 280, 14, &fonts::FreeSans9pt7b, 0xFFFF, middle_right);
   g.drawRect(288, 6, 24, 12, 0xFFFF);
   if (d.battPct >= 0) g.fillRect(290, 8, 20 * d.battPct / 100, 8, d.battPct > 20 ? 0x07E0 : 0xF800);
@@ -75,15 +75,15 @@ template <class G> void renderHome(G &g, const HomeData &d) {
     int w = g.textWidth(b);
     g.drawCircle(271 + w / 2 + 5, 47, 3, 0xFFFF); g.drawCircle(271 + w / 2 + 5, 47, 4, 0xFFFF);
     put(wxName(d.code), 250, 93, &fonts::FreeSansBold9pt7b, H_BLUE, middle_center);
-    snprintf(b, sizeof b, "hujan %d%%", d.rain);
+    snprintf(b, sizeof b, "rain %d%%", d.rain);
     put(b, 250, 113, &fonts::FreeSans9pt7b, H_SUB, middle_center);
   } else {
-    put("Cuaca", 250, 62, &fonts::FreeSansBold9pt7b, H_BLUE, middle_center);
+    put("Weather", 250, 62, &fonts::FreeSansBold9pt7b, H_BLUE, middle_center);
     put(d.wxNote, 250, 86, &fonts::FreeSans9pt7b, H_SUB, middle_center);
   }
 
   // strip sholat
-  static const char *N[5] = {"Subuh", "Dzuhur", "Ashar", "Maghrib", "Isya"};
+  static const char *N[5] = {"Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"};
   g.fillRoundRect(8, 144, 304, 80, 10, H_CARD);
   for (int i = 0; i < 5; i++) {
     int x = 12 + i * 59;

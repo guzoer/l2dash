@@ -17,3 +17,10 @@ Koordinat kota: github.com/yusufsyaifudin/wilayah-indonesia (ODbL).
 v0.2: layar utama baru. Ketuk jam untuk Menu, ketuk strip sholat untuk jadwal lengkap,
 ketuk cuaca untuk memperbarui. Cuaca butuh wifi.txt.
 Cuaca: Open-Meteo (open-meteo.com).
+
+v0.3: tampilan bahasa Inggris, perbaikan layar tidak menyala lagi, pilihan "Screen off".
+
+Contoh wifi.txt (dua baris, tanpa tanda kutip):
+
+    NamaWiFiRumah
+    sandiwifi123

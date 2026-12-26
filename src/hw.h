@@ -12,6 +12,10 @@ inline void i2cReg(uint8_t a, uint8_t r, uint8_t v) {
   Wire.beginTransmission(a); Wire.write(r); Wire.write(v); Wire.endTransmission();
 }
 
+inline void i2cReg16(uint8_t a, uint16_t r, uint8_t v) {
+  Wire.beginTransmission(a); Wire.write(r >> 8); Wire.write(r & 0xFF); Wire.write(v); Wire.endTransmission();
+}
+
 // IO expander PCA9555 (0x21)
 static uint8_t exOut[2] = {0xFF, 0xFF}, exDir[2] = {0xFF, 0xFF};
 inline void exWrite(int pin, bool v) {

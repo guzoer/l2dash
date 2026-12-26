@@ -4,7 +4,7 @@
 #include "../src/home.h"
 int main() {
   static LGFX_Sprite g; g.setColorDepth(16); g.createSprite(320, 240);
-  HomeData d = {"Sabtu, 26 Des 2026", "15:20", "76%", "Jakarta", 76, true, false, true, 28, 95, 91, "",
+  HomeData d = {"Sat, Dec 26, 2026", "15:20", "76%", "Jakarta", 76, true, false, true, 28, 95, 91, "",
                 {"04:16", "11:57", "15:23", "18:11", "19:26"}, 2};
   renderHome(g, d);
   FILE *f = fopen("/tmp/home.ppm", "wb"); fprintf(f, "P6 320 240 255\n");
