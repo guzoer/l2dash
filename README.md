@@ -13,3 +13,7 @@ Jam bisa juga dari GPS atau disetel manual di menu Pengaturan.
 
 Build: pio run
 Koordinat kota: github.com/yusufsyaifudin/wilayah-indonesia (ODbL).
+
+v0.2: layar utama baru. Ketuk jam untuk Menu, ketuk strip sholat untuk jadwal lengkap,
+ketuk cuaca untuk memperbarui. Cuaca butuh wifi.txt.
+Cuaca: Open-Meteo (open-meteo.com).

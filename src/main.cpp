@@ -3,8 +3,9 @@
 #include "audio.h"
 #include "cities.h"
 #include "prayer.h"
+#include "home.h"
+#include "net.h"
 #include <Preferences.h>
-#include <WiFi.h>
 #include <sys/time.h>
 #include <time.h>
 
@@ -24,7 +25,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -102,25 +103,25 @@ static void gpsLoop() {
 }
 
 // ---------- WiFi (opsional): /wifi.txt berisi SSID di baris 1, sandi di baris 2 ----------
-static uint32_t wifiStart = 0;
+static uint32_t lastNet = 0;
+static bool netDue = true;
 static void wifiBegin() {
   if (!sdOk) return;
   File f = SD_MMC.open("/wifi.txt");
   if (!f) return;
-  String ssid = f.readStringUntil('\n'), pass = f.readStringUntil('\n');
-  f.close(); ssid.trim(); pass.trim();
-  if (!ssid.length()) return;
-  WiFi.mode(WIFI_STA); WiFi.begin(ssid.c_str(), pass.c_str());
-  configTime(0, 0, "id.pool.ntp.org", "pool.ntp.org");
-  wifiStart = millis();
+  netSsid = f.readStringUntil('\n'); netPass = f.readStringUntil('\n');
+  f.close(); netSsid.trim(); netPass.trim();
 }
 static void wifiLoop() {
-  if (!wifiStart) return;
-  bool synced = WiFi.status() == WL_CONNECTED && time(nullptr) > 1750000000;
-  if (synced) { timeValid = true; dirty = true; }
-  if (synced && millis() - wifiStart > 8000) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); wifiStart = 0; }
-  else if (millis() - wifiStart > 30000) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); wifiStart = 0; }
+  if (net.synced) { net.synced = false; timeValid = true; dirty = true; }
+  if (net.fresh) { net.fresh = false; dirty = true; }
+  // tiap 30 menit; bila gagal coba lagi setelah 5 menit
+  if (!net.busy && (netDue || millis() - lastNet > (net.failed ? 300000UL : 1800000UL))) {
+    netDue = false; lastNet = millis(); netStart(curLat(), curLon());
+  }
 }
+// Kota berganti: buang cuaca lama dan ambil ulang
+static void cityChanged() { net.hasWx = false; netDue = true; save(); }
 
 // ---------- Tampilan ----------
 #define C_BG   0x0000
@@ -145,33 +146,37 @@ static void header(const String &title) {
 }
 
 static void drawHome() {
+  static const int IDX[5] = {SUBUH, DZUHUR, ASHAR, MAGHRIB, ISYA};
+  static const char *DAY[] = {"Minggu","Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"};
+  static const char *MON[] = {"Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"};
+  HomeData d = {};
   struct tm t = localNow();
   float v = batteryVolt();
-  text(cityName() + " " + tzName(), 8, 14, &fonts::FreeSans9pt7b, C_DIM);
-  text(v > 2.5f ? String(batteryPercent(v)) + "%" : "--%", 312, 14, &fonts::FreeSans9pt7b, C_DIM, middle_right);
-  if (timeValid) {
-    char b[8]; snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
-    text(b, 160, 52, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
-    static const char *DAY[] = {"Minggu","Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"};
-    char dt[40]; snprintf(dt, sizeof dt, "%s, %02d-%02d-%04d", DAY[t.tm_wday], t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
-    text(dt, 160, 86, &fonts::FreeSans9pt7b, C_DIM, middle_center);
-    int p[NPRAY]; todayTimes(t, p);
-    int now = t.tm_hour * 60 + t.tm_min, next = -1;
-    for (int i = 0; i < NPRAY; i++) if (i != IMSAK && i != TERBIT && p[i] > now) { next = i; break; }
-    int at = next >= 0 ? p[next] : p[SUBUH] + 1440;
-    int left = at - now;
-    char nx[60];
-    snprintf(nx, sizeof nx, "%s %s  (%dj %02dm lagi)", PNAME[next >= 0 ? next : SUBUH], hm(at).c_str(), left / 60, left % 60);
-    g.fillRoundRect(8, 102, 304, 34, 6, C_ACC);
-    text(nx, 160, 119, &fonts::FreeSansBold9pt7b, C_TXT, middle_center);
-  } else {
-    text("Jam belum disetel", 160, 60, &fonts::FreeSansBold12pt7b, C_WARN, middle_center);
-    button(70, 90, 180, 40, "Setel jam", C_ACC);
+  d.battPct = v > 2.5f ? batteryPercent(v) : -1;
+  if (d.battPct >= 0) snprintf(d.batt, sizeof d.batt, "%d%%", d.battPct); else strcpy(d.batt, "--%");
+  snprintf(d.city, sizeof d.city, "%s", cityName().c_str());
+  d.timeValid = timeValid; d.mute = cfg.mute; d.next = -1;
+  snprintf(d.date, sizeof d.date, "%s, %d %s %d", DAY[t.tm_wday], t.tm_mday, MON[t.tm_mon], t.tm_year + 1900);
+  snprintf(d.clock, sizeof d.clock, "%02d:%02d", t.tm_hour, t.tm_min);
+  int p[NPRAY]; todayTimes(t, p);
+  int now = t.tm_hour * 60 + t.tm_min;
+  for (int i = 0; i < 5; i++) {
+    snprintf(d.pt[i], sizeof d.pt[i], "%s", timeValid ? hm(p[IDX[i]]).c_str() : "--:--");
+    if (timeValid && d.next < 0 && p[IDX[i]] >= now) d.next = i;
   }
-  button(8, 144, 148, 42, "Jadwal Sholat");
-  button(164, 144, 148, 42, "Pilih Kota");
-  button(8, 192, 148, 42, "Pengaturan");
-  button(164, 192, 148, 42, cfg.mute ? "Bisu: AKTIF" : "Bisu: mati", cfg.mute ? C_WARN : C_CARD, cfg.mute ? C_BG : C_TXT);
+  if (timeValid && d.next < 0) d.next = 0;   // lewat Isya: Subuh besok
+  d.hasWx = net.hasWx && millis() - net.wxAt < 3UL * 3600000UL;
+  d.temp = net.temp; d.code = net.code; d.rain = net.rain;
+  d.wxNote = !netSsid.length() ? "isi wifi.txt" : net.busy ? "memuat..." : "gagal";
+  renderHome(g, d);
+}
+
+static void drawMenu() {
+  header("Menu");
+  button(8, 48, 304, 40, "Jadwal Sholat");
+  button(8, 94, 304, 40, "Pilih Kota");
+  button(8, 140, 304, 40, "Pengaturan");
+  button(8, 186, 304, 40, cfg.mute ? "Bisu: AKTIF" : "Bisu: mati", cfg.mute ? C_WARN : C_CARD, cfg.mute ? C_BG : C_TXT);
 }
 
 static void drawPrayer() {
@@ -231,6 +236,7 @@ static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
     case HOME: drawHome(); break;
+    case MENU: drawMenu(); break;
     case PRAYER: drawPrayer(); break;
     case PROV: drawList("Pilih provinsi", NPROV + 2, [](int i) {
         return i == 0 ? String("Jakarta (bawaan)") : i == 1 ? String("Pakai GPS") : String(PROVINCES[i - 2].name); }); break;
@@ -261,11 +267,16 @@ static void tap(int x, int y) {
   if (scr != HOME && in(x, y, 0, 0, 76, 40)) { audioStop(); go(HOME); return; }
   switch (scr) {
     case HOME:
-      if (!timeValid && in(x, y, 70, 90, 180, 40)) openClock();
-      else if (in(x, y, 8, 144, 148, 42)) go(PRAYER);
-      else if (in(x, y, 164, 144, 148, 42)) go(PROV);
-      else if (in(x, y, 8, 192, 148, 42)) go(SETTINGS);
-      else if (in(x, y, 164, 192, 148, 42)) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
+      if (y >= 140) go(PRAYER);
+      else if (x >= 188 && y < 126) netDue = true;   // ketuk cuaca: perbarui
+      else if (!timeValid) openClock();
+      else go(MENU);
+      break;
+    case MENU:
+      if (y >= 48 && y < 88) go(PRAYER);
+      else if (y >= 94 && y < 134) go(PROV);
+      else if (y >= 140 && y < 180) go(SETTINGS);
+      else if (y >= 186 && y < 226) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
       break;
     case PRAYER: {
       int i = (y - 42) / 28;
@@ -279,8 +290,8 @@ static void tap(int x, int y) {
       else if (y >= 42 && y < 42 + ROWS * 39) {
         int i = page * ROWS + (y - 42) / 39;
         if (i >= count) break;
-        if (scr == CITY) { cfg.city = PROVINCES[selProv].first + i; save(); go(HOME); }
-        else if (i < 2) { cfg.city = i == 0 ? -1 : -2; save(); go(HOME); }
+        if (scr == CITY) { cfg.city = PROVINCES[selProv].first + i; cityChanged(); go(HOME); }
+        else if (i < 2) { cfg.city = i == 0 ? -1 : -2; cityChanged(); go(HOME); }
         else { selProv = i - 2; go(CITY); }
       }
     } break;
