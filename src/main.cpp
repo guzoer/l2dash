@@ -1,0 +1,382 @@
+// L2 Dash: menu dan jadwal sholat untuk Wio Tracker L2 Pro
+#include "hw.h"
+#include "audio.h"
+#include "cities.h"
+#include "prayer.h"
+#include <Preferences.h>
+#include <WiFi.h>
+#include <sys/time.h>
+#include <time.h>
+
+static LGFX lcd;
+static LGFX_Sprite g(&lcd);
+static Preferences prefs;
+
+static const char *PNAME[NPRAY] = {"Imsak","Subuh","Terbit","Dzuhur","Ashar","Maghrib","Isya"};
+static const char *MODE_NAME[3] = {"Senyap","Bip","Azan"};
+
+struct Settings {
+  int city = -1;             // -1 = Jakarta bawaan, -2 = GPS
+  uint8_t mode[NPRAY] = {0,1,0,1,1,1,1};
+  bool mute = false;
+  uint8_t fajr = 20, bright = 150, volume = 70;
+  float gpsLat = -6.1754f, gpsLon = 106.8272f;
+  int8_t gpsTz = 7;
+} cfg;
+
+enum Screen { HOME, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT };
+static Screen scr = HOME;
+static int page = 0, selProv = 0, alertIdx = 0;
+static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
+static uint32_t lastTouch = 0, lastDraw = 0;
+static int editY = 2026, editMo = 12, editD = 26, editH = 12, editMi = 0;
+
+static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
+
+static double curLat() { return cfg.city >= 0 ? CITIES[cfg.city].lat : cfg.city == -2 ? cfg.gpsLat : -6.1754; }
+static double curLon() { return cfg.city >= 0 ? CITIES[cfg.city].lon : cfg.city == -2 ? cfg.gpsLon : 106.8272; }
+static int curTz() { return cfg.city >= 0 ? CITIES[cfg.city].tz : cfg.city == -2 ? cfg.gpsTz : 7; }
+static String cityName() { return cfg.city >= 0 ? CITIES[cfg.city].name : cfg.city == -2 ? "Lokasi GPS" : "Jakarta"; }
+static const char *tzName() { int t = curTz(); return t == 7 ? "WIB" : t == 8 ? "WITA" : t == 9 ? "WIT" : ""; }
+
+// Jam sistem disimpan sebagai UTC
+static struct tm localNow() {
+  time_t t = time(nullptr) + curTz() * 3600;
+  struct tm r; gmtime_r(&t, &r); return r;
+}
+static time_t utcFrom(int y, int mo, int d, int h, int mi, int s) {
+  // jumlah hari sejak 1970-01-01
+  y -= mo <= 2;
+  int era = y / 400, yoe = y - era * 400;
+  int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097L + doe - 719468;
+  return (time_t)days * 86400 + h * 3600 + mi * 60 + s;
+}
+static void setClock(time_t utc) {
+  timeval tv = {utc, 0}; settimeofday(&tv, nullptr);
+  timeValid = true; dirty = true;
+}
+static void todayTimes(const struct tm &t, int out[NPRAY]) {
+  prayerTimes(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, curLat(), curLon(), curTz(), cfg.fajr, out);
+}
+
+// ---------- GPS (NMEA RMC) ----------
+static String nmea;
+static void gpsLine(const String &s) {
+  if (s.length() < 20 || s.substring(3, 6) != "RMC") return;
+  int star = s.indexOf('*');
+  if (star < 0) return;
+  uint8_t sum = 0;
+  for (int i = 1; i < star; i++) sum ^= s[i];
+  if (sum != strtol(s.c_str() + star + 1, nullptr, 16)) return;
+  String f[12]; int n = 0, from = 0;
+  while (n < 12) {
+    int c = s.indexOf(',', from);
+    f[n++] = s.substring(from, c < 0 ? s.length() : c);
+    if (c < 0) break;
+    from = c + 1;
+  }
+  if (n < 10 || f[2] != "A" || f[1].length() < 6 || f[9].length() != 6) return;
+  static uint32_t lastSync = 0;
+  if (!lastSync || millis() - lastSync > 600000UL) {
+    lastSync = millis();
+    setClock(utcFrom(2000 + f[9].substring(4, 6).toInt(), f[9].substring(2, 4).toInt(), f[9].substring(0, 2).toInt(),
+                     f[1].substring(0, 2).toInt(), f[1].substring(2, 4).toInt(), f[1].substring(4, 6).toInt()));
+  }
+  auto coord = [](const String &v) { double x = v.toDouble(); int d = (int)(x / 100); return d + (x - d * 100) / 60; };
+  float la = coord(f[3]) * (f[4] == "S" ? -1 : 1), lo = coord(f[5]) * (f[6] == "W" ? -1 : 1);
+  if (cfg.city == -2 && (fabsf(la - cfg.gpsLat) > 0.05f || fabsf(lo - cfg.gpsLon) > 0.05f)) {
+    cfg.gpsLat = la; cfg.gpsLon = lo;
+    cfg.gpsTz = lo < 114.6f ? 7 : lo < 125.9f ? 8 : 9;   // perkiraan untuk Indonesia
+    if (lo < 95 || lo > 142) cfg.gpsTz = lroundf(lo / 15);
+    save(); dirty = true;
+  }
+}
+static void gpsLoop() {
+  while (Serial1.available()) {
+    char c = Serial1.read();
+    if (c == '\n') { nmea.trim(); gpsLine(nmea); nmea = ""; }
+    else if (nmea.length() < 120) nmea += c;
+  }
+}
+
+// ---------- WiFi (opsional): /wifi.txt berisi SSID di baris 1, sandi di baris 2 ----------
+static uint32_t wifiStart = 0;
+static void wifiBegin() {
+  if (!sdOk) return;
+  File f = SD_MMC.open("/wifi.txt");
+  if (!f) return;
+  String ssid = f.readStringUntil('\n'), pass = f.readStringUntil('\n');
+  f.close(); ssid.trim(); pass.trim();
+  if (!ssid.length()) return;
+  WiFi.mode(WIFI_STA); WiFi.begin(ssid.c_str(), pass.c_str());
+  configTime(0, 0, "id.pool.ntp.org", "pool.ntp.org");
+  wifiStart = millis();
+}
+static void wifiLoop() {
+  if (!wifiStart) return;
+  bool synced = WiFi.status() == WL_CONNECTED && time(nullptr) > 1750000000;
+  if (synced) { timeValid = true; dirty = true; }
+  if (synced && millis() - wifiStart > 8000) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); wifiStart = 0; }
+  else if (millis() - wifiStart > 30000) { WiFi.disconnect(true); WiFi.mode(WIFI_OFF); wifiStart = 0; }
+}
+
+// ---------- Tampilan ----------
+#define C_BG   0x0000
+#define C_CARD 0x18E3
+#define C_ACC  0x2D6B
+#define C_DIM  0x8410
+#define C_WARN 0xFD20
+#define C_TXT  0xFFFF
+
+static void button(int x, int y, int w, int h, const String &label, uint16_t col = C_CARD, uint16_t txt = C_TXT) {
+  g.fillRoundRect(x, y, w, h, 6, col);
+  g.setTextColor(txt); g.setTextDatum(middle_center); g.setFont(&fonts::FreeSans9pt7b);
+  g.drawString(label, x + w / 2, y + h / 2);
+}
+static void text(const String &s, int x, int y, const lgfx::IFont *f, uint16_t col, textdatum_t d = middle_left) {
+  g.setFont(f); g.setTextColor(col); g.setTextDatum(d); g.drawString(s, x, y);
+}
+static String hm(int m) { char b[6]; snprintf(b, sizeof b, "%02d:%02d", (m / 60) % 24, m % 60); return b; }
+static void header(const String &title) {
+  button(4, 4, 68, 32, "Home");
+  text(title, 82, 20, &fonts::FreeSansBold9pt7b, C_TXT);
+}
+
+static void drawHome() {
+  struct tm t = localNow();
+  float v = batteryVolt();
+  text(cityName() + " " + tzName(), 8, 14, &fonts::FreeSans9pt7b, C_DIM);
+  text(v > 2.5f ? String(batteryPercent(v)) + "%" : "--%", 312, 14, &fonts::FreeSans9pt7b, C_DIM, middle_right);
+  if (timeValid) {
+    char b[8]; snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
+    text(b, 160, 52, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
+    static const char *DAY[] = {"Minggu","Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"};
+    char dt[40]; snprintf(dt, sizeof dt, "%s, %02d-%02d-%04d", DAY[t.tm_wday], t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
+    text(dt, 160, 86, &fonts::FreeSans9pt7b, C_DIM, middle_center);
+    int p[NPRAY]; todayTimes(t, p);
+    int now = t.tm_hour * 60 + t.tm_min, next = -1;
+    for (int i = 0; i < NPRAY; i++) if (i != IMSAK && i != TERBIT && p[i] > now) { next = i; break; }
+    int at = next >= 0 ? p[next] : p[SUBUH] + 1440;
+    int left = at - now;
+    char nx[60];
+    snprintf(nx, sizeof nx, "%s %s  (%dj %02dm lagi)", PNAME[next >= 0 ? next : SUBUH], hm(at).c_str(), left / 60, left % 60);
+    g.fillRoundRect(8, 102, 304, 34, 6, C_ACC);
+    text(nx, 160, 119, &fonts::FreeSansBold9pt7b, C_TXT, middle_center);
+  } else {
+    text("Jam belum disetel", 160, 60, &fonts::FreeSansBold12pt7b, C_WARN, middle_center);
+    button(70, 90, 180, 40, "Setel jam", C_ACC);
+  }
+  button(8, 144, 148, 42, "Jadwal Sholat");
+  button(164, 144, 148, 42, "Pilih Kota");
+  button(8, 192, 148, 42, "Pengaturan");
+  button(164, 192, 148, 42, cfg.mute ? "Bisu: AKTIF" : "Bisu: mati", cfg.mute ? C_WARN : C_CARD, cfg.mute ? C_BG : C_TXT);
+}
+
+static void drawPrayer() {
+  header(cityName() + " " + tzName());
+  struct tm t = localNow(); int p[NPRAY]; todayTimes(t, p);
+  for (int i = 0; i < NPRAY; i++) {
+    int y = 42 + i * 28;
+    g.fillRoundRect(4, y, 312, 26, 4, C_CARD);
+    text(PNAME[i], 14, y + 13, &fonts::FreeSans9pt7b, C_TXT);
+    text(hm(p[i]), 150, y + 13, &fonts::FreeSansBold9pt7b, C_TXT, middle_center);
+    text(MODE_NAME[cfg.mode[i]], 304, y + 13, &fonts::FreeSans9pt7b, cfg.mode[i] ? C_TXT : C_DIM, middle_right);
+  }
+}
+
+#define ROWS 4
+static void drawList(const String &title, int count, std::function<String(int)> name) {
+  header(title);
+  int pages = (count + ROWS - 1) / ROWS;
+  for (int i = 0; i < ROWS && page * ROWS + i < count; i++)
+    button(4, 42 + i * 39, 312, 36, name(page * ROWS + i));
+  button(4, 202, 90, 34, "< Sblm");
+  text(String(page + 1) + " / " + pages, 160, 219, &fonts::FreeSans9pt7b, C_DIM, middle_center);
+  button(226, 202, 90, 34, "Lanjut >");
+}
+
+static void drawSettings() {
+  header("Pengaturan");
+  button(4, 42, 312, 34, String("Sudut Subuh: -") + cfg.fajr + (cfg.fajr == 20 ? " (Kemenag)" : " (Muhammadiyah)"));
+  button(4, 80, 154, 34, "Terang -"); button(162, 80, 154, 34, String("Terang + ") + cfg.bright * 100 / 255 + "%");
+  button(4, 118, 154, 34, "Suara -");  button(162, 118, 154, 34, String("Suara + ") + cfg.volume + "%");
+  button(4, 156, 154, 34, "Tes bip");  button(162, 156, 154, 34, "Tes azan");
+  button(4, 194, 312, 34, "Setel jam manual");
+}
+
+static void drawClockSet() {
+  header("Setel jam");
+  const char *lab[5] = {"Tgl","Bln","Thn","Jam","Mnt"};
+  int val[5] = {editD, editMo, editY, editH, editMi};
+  for (int i = 0; i < 5; i++) {
+    int x = 4 + i * 63;
+    text(lab[i], x + 30, 52, &fonts::FreeSans9pt7b, C_DIM, middle_center);
+    button(x, 66, 60, 40, "+");
+    text(String(val[i]), x + 30, 130, &fonts::FreeSansBold12pt7b, C_TXT, middle_center);
+    button(x, 154, 60, 40, "-");
+  }
+  button(80, 200, 160, 36, "Simpan", C_ACC);
+}
+
+static void drawAlert() {
+  text("Waktu", 160, 40, &fonts::FreeSans12pt7b, C_DIM, middle_center);
+  text(PNAME[alertIdx], 160, 90, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
+  text(cityName(), 160, 130, &fonts::FreeSans9pt7b, C_DIM, middle_center);
+  button(60, 170, 200, 50, "Berhenti", C_ACC);
+}
+
+static void draw() {
+  g.fillScreen(C_BG);
+  switch (scr) {
+    case HOME: drawHome(); break;
+    case PRAYER: drawPrayer(); break;
+    case PROV: drawList("Pilih provinsi", NPROV + 2, [](int i) {
+        return i == 0 ? String("Jakarta (bawaan)") : i == 1 ? String("Pakai GPS") : String(PROVINCES[i - 2].name); }); break;
+    case CITY: drawList(PROVINCES[selProv].name, PROVINCES[selProv].count, [](int i) {
+        return String(CITIES[PROVINCES[selProv].first + i].name); }); break;
+    case SETTINGS: drawSettings(); break;
+    case CLOCKSET: drawClockSet(); break;
+    case ALERT: drawAlert(); break;
+  }
+  g.pushSprite(0, 0);
+  dirty = false; lastDraw = millis();
+}
+
+// ---------- Sentuhan ----------
+static void go(Screen s) { scr = s; page = 0; dirty = true; }
+static bool in(int x, int y, int bx, int by, int bw, int bh) { return x >= bx && x < bx + bw && y >= by && y < by + bh; }
+static void openClock() {
+  if (timeValid) {
+    struct tm t = localNow();
+    editY = t.tm_year + 1900; editMo = t.tm_mon + 1; editD = t.tm_mday; editH = t.tm_hour; editMi = t.tm_min;
+  }
+  go(CLOCKSET);
+}
+
+static void tap(int x, int y) {
+  dirty = true;
+  if (scr == ALERT) { if (in(x, y, 60, 170, 200, 50)) { audioStop(); go(HOME); } return; }
+  if (scr != HOME && in(x, y, 0, 0, 76, 40)) { audioStop(); go(HOME); return; }
+  switch (scr) {
+    case HOME:
+      if (!timeValid && in(x, y, 70, 90, 180, 40)) openClock();
+      else if (in(x, y, 8, 144, 148, 42)) go(PRAYER);
+      else if (in(x, y, 164, 144, 148, 42)) go(PROV);
+      else if (in(x, y, 8, 192, 148, 42)) go(SETTINGS);
+      else if (in(x, y, 164, 192, 148, 42)) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
+      break;
+    case PRAYER: {
+      int i = (y - 42) / 28;
+      if (y >= 42 && i < NPRAY) { cfg.mode[i] = (cfg.mode[i] + 1) % 3; save(); }
+    } break;
+    case PROV: case CITY: {
+      int count = scr == PROV ? NPROV + 2 : PROVINCES[selProv].count;
+      int pages = (count + ROWS - 1) / ROWS;
+      if (in(x, y, 0, 200, 110, 40)) page = (page + pages - 1) % pages;
+      else if (in(x, y, 210, 200, 110, 40)) page = (page + 1) % pages;
+      else if (y >= 42 && y < 42 + ROWS * 39) {
+        int i = page * ROWS + (y - 42) / 39;
+        if (i >= count) break;
+        if (scr == CITY) { cfg.city = PROVINCES[selProv].first + i; save(); go(HOME); }
+        else if (i < 2) { cfg.city = i == 0 ? -1 : -2; save(); go(HOME); }
+        else { selProv = i - 2; go(CITY); }
+      }
+    } break;
+    case SETTINGS:
+      if (in(x, y, 4, 42, 312, 34)) cfg.fajr = cfg.fajr == 20 ? 18 : 20;
+      else if (y >= 80 && y < 114) { cfg.bright = constrain(cfg.bright + (x < 160 ? -30 : 30), 30, 240); lcd.backlight().setBrightness(cfg.bright); }
+      else if (y >= 118 && y < 152) { cfg.volume = constrain(cfg.volume + (x < 160 ? -10 : 10), 0, 100); codec.setVolume(cfg.volume); }
+      else if (y >= 156 && y < 190) { if (x < 160) startBeep(); else if (!startMp3("/azan.mp3")) startBeep(); }
+      else if (y >= 194 && y < 228) { openClock(); break; }
+      save(); break;
+    case CLOCKSET: {
+      int i = constrain((x - 4) / 63, 0, 4);
+      int d = (y >= 66 && y < 106) ? 1 : (y >= 154 && y < 194) ? -1 : 0;
+      auto wrap = [](int v, int lo, int hi) { return v > hi ? lo : v < lo ? hi : v; };
+      if (d) {
+        if (i == 0) editD = wrap(editD + d, 1, 31);
+        if (i == 1) editMo = wrap(editMo + d, 1, 12);
+        if (i == 2) editY = wrap(editY + d, 2026, 2040);
+        if (i == 3) editH = wrap(editH + d, 0, 23);
+        if (i == 4) editMi = wrap(editMi + d, 0, 59);
+      } else if (in(x, y, 80, 200, 160, 36)) {
+        setClock(utcFrom(editY, editMo, editD, editH, editMi, 0) - curTz() * 3600);
+        go(HOME);
+      }
+    } break;
+    default: break;
+  }
+}
+
+static void wake() {
+  lastTouch = millis();
+  if (asleep) { asleep = false; lcd.backlight().setBrightness(cfg.bright); dirty = true; }
+}
+
+static void alertLoop() {
+  static int lastKey = -1;
+  if (!timeValid) return;
+  struct tm t = localNow(); int p[NPRAY]; todayTimes(t, p);
+  int now = t.tm_hour * 60 + t.tm_min;
+  for (int i = 0; i < NPRAY; i++) {
+    int key = t.tm_yday * 1440 + now;
+    if (p[i] != now || key == lastKey) continue;
+    lastKey = key;
+    if (cfg.mute || cfg.mode[i] == 0) return;
+    alertIdx = i; wake(); go(ALERT);
+    bool ok = false;
+    if (cfg.mode[i] == 2) ok = (i == SUBUH && startMp3("/azan_subuh.mp3")) || startMp3("/azan.mp3");
+    if (!ok) startBeep();
+    return;
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(0, INPUT_PULLUP);
+  powerUp();
+  lcd.init();
+  Wire.end(); Wire.begin(PIN_SDA, PIN_SCL); Wire.setClock(100000);
+  g.setPsram(true); g.setColorDepth(16); g.createSprite(320, 240);
+
+  prefs.begin("l2dash");
+  if (prefs.getBytesLength("cfg") == sizeof(cfg)) prefs.getBytes("cfg", &cfg, sizeof(cfg));
+  if (cfg.city >= (int)(sizeof(CITIES) / sizeof(CITIES[0]))) cfg.city = -1;
+  lcd.backlight().setBrightness(cfg.bright);
+
+  SD_MMC.setPins(2, 3, 1);
+  sdOk = SD_MMC.begin("/sdcard", true);
+  audioBegin(cfg.volume);
+  Serial1.begin(9600, SERIAL_8N1, 18, 17);
+  timeValid = time(nullptr) > 1750000000;   // jam bertahan setelah restart lunak
+  wifiBegin();
+  lastTouch = millis();
+}
+
+void loop() {
+  static bool down = false, btnDown = false;
+  static uint32_t lastPoll = 0, lastSec = 0;
+  audioLoop();
+  gpsLoop();
+  if (millis() - lastPoll > 30) {
+    lastPoll = millis();
+    int32_t x, y;
+    bool t = lcd.getTouch(&x, &y);
+    if (t && !down) { if (asleep) wake(); else { lastTouch = millis(); tap(x, y); } }
+    if (t) lastTouch = millis();
+    down = t;
+  }
+  if (millis() - lastSec > 500) {
+    lastSec = millis();
+    bool b = !digitalRead(0) || !exRead(EX_BTN);
+    if (b && !btnDown) { wake(); audioStop(); if (scr == ALERT) go(HOME); }
+    btnDown = b;
+    wifiLoop();
+    alertLoop();
+    if (!asleep && millis() - lastTouch > 60000 && scr != ALERT) { asleep = true; lcd.backlight().setBrightness(0); }
+  }
+  if (!asleep && (dirty || (scr == HOME && millis() - lastDraw > 10000))) draw();
+  delay(playing ? 0 : 5);
+}

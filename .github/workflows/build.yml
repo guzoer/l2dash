@@ -1,0 +1,20 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install platformio
+      - run: pio run
+      - run: cp .pio/build/l2dash/firmware.factory.bin l2dash.factory.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: l2dash-firmware
+          path: l2dash.factory.bin
