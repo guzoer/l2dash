@@ -361,6 +361,23 @@ static bool readTouch(int &x, int &y) {
   x = hx; y = hy; return held;
 }
 
+static void screenOff() { asleep = true; lcd.backlight().setBrightness(0); }
+
+// Tombol wake: nyala/mati layar. Tombol boot: hanya menyalakan.
+static void buttonLoop() {
+  static bool wakeDown = false, bootDown = false;
+  static uint32_t lastPress = 0;
+  bool w = !exRead(EX_BTN), b = !digitalRead(0);
+  bool wp = w && !wakeDown && millis() - lastPress > 250, bp = b && !bootDown;
+  wakeDown = w; bootDown = b;
+  if (!wp && !bp) return;
+  lastPress = millis();
+  bool alerting = scr == ALERT;
+  audioStop();
+  if (alerting) go(HOME);
+  if (asleep || alerting || bp) wake(); else screenOff();
+}
+
 static void alertLoop() {
   static int lastKey = -1;
   if (!timeValid) return;
@@ -403,7 +420,7 @@ void setup() {
 }
 
 void loop() {
-  static bool down = false, btnDown = false;
+  static bool down = false;
   static uint32_t lastPoll = 0, lastSec = 0;
   audioLoop();
   gpsLoop();
@@ -414,15 +431,13 @@ void loop() {
     if (t && !down) { if (asleep) wake(); else { lastTouch = millis(); tap(x, y); } }
     if (t) lastTouch = millis();
     down = t;
-    bool b = !digitalRead(0) || !exRead(EX_BTN);
-    if (b && !btnDown) { wake(); audioStop(); if (scr == ALERT) go(HOME); }
-    btnDown = b;
+    buttonLoop();
   }
   if (millis() - lastSec > 500) {
     lastSec = millis();
     wifiLoop();
     alertLoop();
-    if (!asleep && OFF_MS[offIdx] && millis() - lastTouch > OFF_MS[offIdx] && scr != ALERT) { asleep = true; lcd.backlight().setBrightness(0); }
+    if (!asleep && OFF_MS[offIdx] && millis() - lastTouch > OFF_MS[offIdx] && scr != ALERT) screenOff();
   }
   if (!asleep && (dirty || (scr == HOME && millis() - lastDraw > 10000))) draw();
   delay(playing ? 0 : 5);

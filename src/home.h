@@ -88,7 +88,7 @@ template <class G> void renderHome(G &g, const HomeData &d) {
   for (int i = 0; i < 5; i++) {
     int x = 12 + i * 59;
     bool on = i == d.next;
-    if (on) g.fillRoundRect(x, 150, 60, 68, 8, H_YEL);
+    if (on) g.fillRoundRect(x + 2, 150, 56, 68, 8, H_YEL);
     put(N[i], x + 30, 170, &fonts::DejaVu12, on ? H_BG : H_SUB, middle_center);
     put(d.pt[i], x + 30, 197, &fonts::FreeSansBold9pt7b, on ? H_BG : 0xFFFF, middle_center);
   }

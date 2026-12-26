@@ -20,6 +20,8 @@ Cuaca: Open-Meteo (open-meteo.com).
 
 v0.3: tampilan bahasa Inggris, perbaikan layar tidak menyala lagi, pilihan "Screen off".
 
+v0.4: tombol wake juga mematikan layar.
+
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 
     NamaWiFiRumah
