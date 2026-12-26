@@ -8,31 +8,57 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <driver/rtc_io.h>
+#include <driver/gpio.h>
+#include <SPI.h>
 #include <sys/time.h>
 
 struct SleepRec {
   uint32_t secs;          // lama tidur
   float err;              // detik; positif = jam internal terlambat
-  int8_t batt0, batt1;    // persen baterai sebelum dan sesudah
-  uint8_t measured;
+  uint16_t mv0, mv1;      // tegangan baterai (mV) sebelum dan sesudah
+  uint8_t measured, lora; // lora = chip LoRa menerima perintah tidur
 };
 #define SLEEP_LOG 4
 static SleepRec sleepLog[SLEEP_LOG];   // [0] = terbaru
 
 // Penanda tidur disimpan di flash: bila perangkat bangun lewat Launcher,
 // penyebab bangun dan memori RTC bisa hilang sebelum aplikasi ini berjalan.
-struct SleepMark { int64_t at; int8_t batt; };
+struct SleepMark { int64_t at; uint16_t mv; uint8_t lora; };
 static SleepMark mark;
 static bool fromSleep = false;
 static int64_t wakeClockUs, wakeTimerUs;   // jam internal dan timer saat bangun
 
 static int64_t clockUs() { timeval tv; gettimeofday(&tv, nullptr); return tv.tv_sec * 1000000LL + tv.tv_usec; }
-static int battNow() { float v = batteryVolt(); return v > 2.5f ? batteryPercent(v) : -1; }
+static uint16_t mvNow() { float v = batteryVolt(); return v > 2.5f ? (uint16_t)(v * 1000) : 0; }
+static int pctOf(uint16_t mv) { return mv ? batteryPercent(mv / 1000.0f) : -1; }
+
+// SX1262: NSS 21, BUSY 8, SCK 4, MISO 5, MOSI 6
+static bool loraWaitIdle() {
+  for (int i = 0; i < 100 && digitalRead(8); i++) delay(1);
+  return !digitalRead(8);
+}
+static bool loraSleep() {
+  pinMode(8, INPUT);
+  pinMode(21, OUTPUT); digitalWrite(21, HIGH);
+  SPI.begin(4, 5, 6, -1);
+  digitalWrite(21, LOW); delay(2); digitalWrite(21, HIGH);   // bangunkan bila sedang tidur
+  bool idle = loraWaitIdle();
+  SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(21, LOW); SPI.transfer(0x84); SPI.transfer(0x00); digitalWrite(21, HIGH);   // SetSleep, cold start
+  SPI.endTransaction();
+  delay(2);
+  bool slept = idle && digitalRead(8);   // BUSY tetap HIGH selama tidur
+  SPI.end();
+  pinMode(21, OUTPUT); digitalWrite(21, HIGH);
+  gpio_hold_en(GPIO_NUM_21);             // NSS jangan mengambang, agar LoRa tidak terbangun
+  return slept;
+}
 
 // Dipanggil paling awal di setup(), sebelum jam disinkronkan
 static void sleepBoot() {
   wakeClockUs = clockUs(); wakeTimerUs = esp_timer_get_time();
   rtc_gpio_deinit(GPIO_NUM_0);
+  gpio_hold_dis(GPIO_NUM_21);
 }
 static bool wakeClockValid() { return wakeClockUs > 1750000000LL * 1000000LL; }
 
@@ -41,8 +67,9 @@ static void sleepCheck(Preferences &p) {
   fromSleep = p.getBytesLength("smark") == sizeof(mark) && p.getBytes("smark", &mark, sizeof(mark));
   if (fromSleep) p.remove("smark");
 }
-static void sleepMark(Preferences &p) {
-  SleepMark m = {clockUs() / 1000000, (int8_t)battNow()};
+static void sleepMark(Preferences &p, bool lora) {
+  uint16_t mv = mvNow();
+  SleepMark m = {clockUs() / 1000000, mv, lora};
   p.putBytes("smark", &m, sizeof(m));
 }
 
@@ -54,7 +81,7 @@ static void sleepLoadLog(Preferences &p) {
 static void sleepAddRecord(Preferences &p) {
   memmove(sleepLog + 1, sleepLog, sizeof(SleepRec) * (SLEEP_LOG - 1));
   int64_t s = wakeClockValid() ? wakeClockUs / 1000000 - mark.at : 0;
-  sleepLog[0] = {(uint32_t)(s > 0 ? s : 0), 0, mark.batt, (int8_t)battNow(), 0};
+  sleepLog[0] = {(uint32_t)(s > 0 ? s : 0), 0, mark.mv, mvNow(), 0, mark.lora};
   p.putBytes("slog", sleepLog, sizeof(sleepLog));
 }
 
@@ -70,11 +97,15 @@ static void sleepMeasured(Preferences &p, int64_t trueUs, int64_t atTimerUs) {
 static void sleepNow() {
   while (!digitalRead(0)) delay(20);   // tunggu tombol dilepas, kalau tidak langsung bangun lagi
   delay(100);
-  i2cReg(0x2C, 0x00, 0x00);                  // matikan pengendali lampu latar
+  for (int i = 0; i < 4; i++) i2cReg(0x2C, 0x18 + i, 0);   // lampu latar: PWM 0,
+  i2cReg(0x2C, 0x02, 0x00); i2cReg(0x2C, 0x0F, 0x55);      // kanal mati,
+  i2cReg(0x2C, 0x00, 0x00);                                // chip standby
   exOutput(EX_TP_INT, 0);
   i2cReg16(0x5D, 0x8040, 0x05);              // panel sentuh tidur
-  exWrite(EX_PA, 0); exWrite(EX_LED, 0); exWrite(EX_GROVE, 0);
-  exWrite(EX_GNSS_PWR, 0); exWrite(EX_SD_PWR, 0); exWrite(EX_LCD_PWR, 0);
+  // Semua keluaran expander LOW (seperti Meshtastic): port 1 lalu port 0 (LCD terakhir)
+  Wire.beginTransmission(0x21); Wire.write(3); Wire.write(0); Wire.write(0); Wire.endTransmission();
+  Wire.end();
+  pinMode(PIN_SDA, INPUT); pinMode(PIN_SCL, INPUT);
   esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);   // pull-up GPIO0 tetap aktif
   rtc_gpio_pullup_en(GPIO_NUM_0); rtc_gpio_pulldown_dis(GPIO_NUM_0);
   esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);

@@ -255,11 +255,13 @@ static void drawSleepInfo() {
   snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
   text(timeValid ? b : "--:--", 160, 66, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
   const SleepRec &r = sleepLog[0];
-  snprintf(b, sizeof b, "Slept %luh %lum   Batt %d%% > %d%%", (unsigned long)(r.secs / 3600), (unsigned long)(r.secs / 60 % 60), r.batt0, r.batt1);
-  text(b, 160, 104, &fonts::FreeSans9pt7b, C_TXT, middle_center);
+  snprintf(b, sizeof b, "Slept %luh %lum   Batt %d%% > %d%%", (unsigned long)(r.secs / 3600), (unsigned long)(r.secs / 60 % 60), pctOf(r.mv0), pctOf(r.mv1));
+  text(b, 160, 102, &fonts::FreeSans9pt7b, C_TXT, middle_center);
+  snprintf(b, sizeof b, "%.2f V > %.2f V    LoRa sleep: %s", r.mv0 / 1000.0f, r.mv1 / 1000.0f, r.lora ? "yes" : "NO");
+  text(b, 160, 121, &fonts::DejaVu12, C_DIM, middle_center);
   if (r.measured) snprintf(b, sizeof b, "Clock was %.1f s %s", fabsf(r.err), r.err >= 0 ? "slow" : "fast");
   else snprintf(b, sizeof b, netSsid.length() ? "Measuring via WiFi..." : "No wifi.txt: not measured");
-  text(b, 160, 130, &fonts::FreeSansBold9pt7b, C_WARN, middle_center);
+  text(b, 160, 140, &fonts::FreeSansBold9pt7b, C_WARN, middle_center);
   // info diagnosis: penyebab reset dan penyebab bangun
   snprintf(b, sizeof b, "rst %d / wake %d", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
   text(b, 312, 20, &fonts::DejaVu12, C_DIM, middle_right);
@@ -270,7 +272,7 @@ static void drawSleepInfo() {
     if (!p.secs) continue;
     char e[24] = "not measured";
     if (p.measured) snprintf(e, sizeof e, "%.1f s %s", fabsf(p.err), p.err >= 0 ? "slow" : "fast");
-    snprintf(b, sizeof b, "%luh %lum:  %s,  %d%% > %d%%", (unsigned long)(p.secs / 3600), (unsigned long)(p.secs / 60 % 60), e, p.batt0, p.batt1);
+    snprintf(b, sizeof b, "%luh %lum:  %s,  %.2f > %.2fV", (unsigned long)(p.secs / 3600), (unsigned long)(p.secs / 60 % 60), e, p.mv0 / 1000.0f, p.mv1 / 1000.0f);
     text(b, 8, 160 + i * 22, &fonts::FreeSans9pt7b, C_DIM);
   }
 }
@@ -509,7 +511,8 @@ static void notice(const char *a, const char *b) {
 
 static void goSleep() {
   audioStop(); codec.end();
-  sleepMark(prefs);
+  sleepMark(prefs, loraSleep());
+  Serial1.end(); pinMode(17, INPUT);   // TX jangan menyuplai GPS yang sudah mati
   prefs.end(); SD_MMC.end();
   sleepNow();
 }
