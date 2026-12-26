@@ -5,6 +5,7 @@
 #include "prayer.h"
 #include "home.h"
 #include "apps.h"
+#include "sleeptest.h"
 #include "net.h"
 #include <Preferences.h>
 #include <sys/time.h>
@@ -26,7 +27,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, SLEEPINFO };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -245,6 +246,28 @@ static void drawPomo() {
   renderPomo(g, {pomoSec(), (int)(pomoTotal() / 1000), pomoRunning, pomoBreak, pomoFocus, pomoDone, pomoCustom});
 }
 
+static void drawSleepInfo() {
+  header("Sleep test");
+  struct tm t = localNow(); char b[64];
+  snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
+  text(timeValid ? b : "--:--", 160, 66, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
+  const SleepRec &r = sleepLog[0];
+  snprintf(b, sizeof b, "Slept %luh %lum   Batt %d%% > %d%%", (unsigned long)(r.secs / 3600), (unsigned long)(r.secs / 60 % 60), r.batt0, r.batt1);
+  text(b, 160, 104, &fonts::FreeSans9pt7b, C_TXT, middle_center);
+  if (r.measured) snprintf(b, sizeof b, "Clock was %.1f s %s", fabsf(r.err), r.err >= 0 ? "slow" : "fast");
+  else snprintf(b, sizeof b, netSsid.length() ? "Measuring via WiFi..." : "No wifi.txt: not measured");
+  text(b, 160, 130, &fonts::FreeSansBold9pt7b, C_WARN, middle_center);
+  text("Previous:", 8, 160, &fonts::FreeSans9pt7b, C_DIM);
+  for (int i = 1; i < SLEEP_LOG; i++) {
+    const SleepRec &p = sleepLog[i];
+    if (!p.secs) continue;
+    char e[24] = "not measured";
+    if (p.measured) snprintf(e, sizeof e, "%.1f s %s", fabsf(p.err), p.err >= 0 ? "slow" : "fast");
+    snprintf(b, sizeof b, "%luh %lum:  %s,  %d%% > %d%%", (unsigned long)(p.secs / 3600), (unsigned long)(p.secs / 60 % 60), e, p.batt0, p.batt1);
+    text(b, 8, 160 + i * 22, &fonts::FreeSans9pt7b, C_DIM);
+  }
+}
+
 static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
@@ -253,6 +276,7 @@ static void draw() {
     case CALC: renderCalc(g, calc); break;
     case POMO: drawPomo(); break;
     case POMOSET: renderPomoSet(g, pomoEdit); break;
+    case SLEEPINFO: drawSleepInfo(); break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -465,6 +489,33 @@ static void pomoLoop() {
   if (scr != ALERT) { go(POMO); if (!cfg.mute) startBeep(); }
 }
 
+static void notice(const char *a, const char *b) {
+  wake();
+  g.fillScreen(C_BG);
+  text(a, 160, 100, &fonts::FreeSansBold12pt7b, C_WARN, middle_center);
+  text(b, 160, 140, &fonts::FreeSans9pt7b, C_TXT, middle_center);
+  g.pushSprite(0, 0);
+  delay(3000);
+  lastTouch = millis(); dirty = true;
+}
+
+// Tahan USER/BOOT 2 detik untuk deep sleep
+static void sleepHoldLoop() {
+  static bool armed = false;   // tombol harus pernah dilepas sejak menyala
+  static uint32_t since = 0;
+  if (digitalRead(0)) { armed = true; since = 0; return; }
+  if (!armed) return;
+  if (!since) since = millis() | 1;
+  if (millis() - since < 2000) return;
+  since = 0; armed = false;
+  if (pomoRunning) { notice("Pomodoro running", "Pause it before sleeping"); return; }
+  if (!timeValid) { notice("Clock not set", "Cannot run sleep test"); return; }
+  notice("Deep sleep test", "Adhan will NOT sound while asleep");
+  audioStop(); codec.end();
+  prefs.end(); SD_MMC.end();
+  sleepNow();
+}
+
 static void alertLoop() {
   static int lastKey = -1;
   if (!timeValid) return;
@@ -484,6 +535,7 @@ static void alertLoop() {
 }
 
 void setup() {
+  sleepBoot();
   Serial.begin(115200);
   pinMode(0, INPUT_PULLUP);
   powerUp();
@@ -507,6 +559,8 @@ void setup() {
   Serial1.begin(9600, SERIAL_8N1, 18, 17);
   timeValid = time(nullptr) > 1750000000;   // jam bertahan setelah restart lunak
   wifiBegin();
+  sleepLoadLog(prefs);
+  if (fromSleep) { sleepAddRecord(prefs); scr = SLEEPINFO; }
   lastTouch = millis();
 }
 
@@ -526,6 +580,13 @@ void loop() {
     down = t;
     buttonLoop();
     pomoLoop();
+    sleepHoldLoop();
+  }
+  static uint32_t seenNtp = 0;
+  if (ntpCount != seenNtp) {
+    seenNtp = ntpCount;
+    sleepMeasured(prefs, ntpTimeUs, ntpAtUs);
+    timeValid = true; dirty = true;
   }
   if (millis() - lastSec > 500) {
     lastSec = millis();
