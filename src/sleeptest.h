@@ -5,6 +5,7 @@
 #include "hw.h"
 #include <Preferences.h>
 #include <esp_sleep.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <driver/rtc_io.h>
 #include <sys/time.h>
@@ -18,9 +19,10 @@ struct SleepRec {
 #define SLEEP_LOG 4
 static SleepRec sleepLog[SLEEP_LOG];   // [0] = terbaru
 
-RTC_DATA_ATTR static int64_t rtcSleepAt;   // detik UTC saat mulai tidur
-RTC_DATA_ATTR static int8_t rtcBatt;
-
+// Penanda tidur disimpan di flash: bila perangkat bangun lewat Launcher,
+// penyebab bangun dan memori RTC bisa hilang sebelum aplikasi ini berjalan.
+struct SleepMark { int64_t at; int8_t batt; };
+static SleepMark mark;
 static bool fromSleep = false;
 static int64_t wakeClockUs, wakeTimerUs;   // jam internal dan timer saat bangun
 
@@ -29,9 +31,19 @@ static int battNow() { float v = batteryVolt(); return v > 2.5f ? batteryPercent
 
 // Dipanggil paling awal di setup(), sebelum jam disinkronkan
 static void sleepBoot() {
-  fromSleep = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0;
   wakeClockUs = clockUs(); wakeTimerUs = esp_timer_get_time();
-  if (fromSleep) rtc_gpio_deinit(GPIO_NUM_0);
+  rtc_gpio_deinit(GPIO_NUM_0);
+}
+static bool wakeClockValid() { return wakeClockUs > 1750000000LL * 1000000LL; }
+
+// Ada penanda = sebelumnya ditidurkan. Penanda dipakai sekali saja.
+static void sleepCheck(Preferences &p) {
+  fromSleep = p.getBytesLength("smark") == sizeof(mark) && p.getBytes("smark", &mark, sizeof(mark));
+  if (fromSleep) p.remove("smark");
+}
+static void sleepMark(Preferences &p) {
+  SleepMark m = {clockUs() / 1000000, (int8_t)battNow()};
+  p.putBytes("smark", &m, sizeof(m));
 }
 
 static void sleepLoadLog(Preferences &p) {
@@ -41,14 +53,14 @@ static void sleepLoadLog(Preferences &p) {
 // Catatan baru dibuat segera saat bangun; selisih diisi belakangan
 static void sleepAddRecord(Preferences &p) {
   memmove(sleepLog + 1, sleepLog, sizeof(SleepRec) * (SLEEP_LOG - 1));
-  int64_t s = wakeClockUs / 1000000 - rtcSleepAt;
-  sleepLog[0] = {(uint32_t)(s > 0 ? s : 0), 0, rtcBatt, (int8_t)battNow(), 0};
+  int64_t s = wakeClockValid() ? wakeClockUs / 1000000 - mark.at : 0;
+  sleepLog[0] = {(uint32_t)(s > 0 ? s : 0), 0, mark.batt, (int8_t)battNow(), 0};
   p.putBytes("slog", sleepLog, sizeof(sleepLog));
 }
 
 // trueUs = waktu dari NTP, atTimerUs = nilai esp_timer saat waktu itu diterima
 static void sleepMeasured(Preferences &p, int64_t trueUs, int64_t atTimerUs) {
-  if (!fromSleep || sleepLog[0].measured) return;
+  if (!fromSleep || !wakeClockValid() || sleepLog[0].measured) return;
   sleepLog[0].err = (trueUs - (wakeClockUs + (atTimerUs - wakeTimerUs))) / 1e6f;
   sleepLog[0].measured = 1;
   p.putBytes("slog", sleepLog, sizeof(sleepLog));
@@ -58,8 +70,6 @@ static void sleepMeasured(Preferences &p, int64_t trueUs, int64_t atTimerUs) {
 static void sleepNow() {
   while (!digitalRead(0)) delay(20);   // tunggu tombol dilepas, kalau tidak langsung bangun lagi
   delay(100);
-  rtcSleepAt = clockUs() / 1000000;
-  rtcBatt = battNow();
   i2cReg(0x2C, 0x00, 0x00);                  // matikan pengendali lampu latar
   exOutput(EX_TP_INT, 0);
   i2cReg16(0x5D, 0x8040, 0x05);              // panel sentuh tidur

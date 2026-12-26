@@ -32,6 +32,7 @@ static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
 static uint32_t lastTouch = 0, lastDraw = 0;
+static bool peek = false;   // baru bangun dan belum disentuh: tidur lagi otomatis
 static uint8_t offIdx = 1;   // layar mati setelah: 1 menit, 5 menit, atau tidak pernah
 static const uint32_t OFF_MS[3] = {60000, 300000, 0};
 static const char *OFF_NAME[3] = {"1 min", "5 min", "Never"};
@@ -246,6 +247,8 @@ static void drawPomo() {
   renderPomo(g, {pomoSec(), (int)(pomoTotal() / 1000), pomoRunning, pomoBreak, pomoFocus, pomoDone, pomoCustom});
 }
 
+static uint32_t peekSince = 0;
+
 static void drawSleepInfo() {
   header("Sleep test");
   struct tm t = localNow(); char b[64];
@@ -257,6 +260,10 @@ static void drawSleepInfo() {
   if (r.measured) snprintf(b, sizeof b, "Clock was %.1f s %s", fabsf(r.err), r.err >= 0 ? "slow" : "fast");
   else snprintf(b, sizeof b, netSsid.length() ? "Measuring via WiFi..." : "No wifi.txt: not measured");
   text(b, 160, 130, &fonts::FreeSansBold9pt7b, C_WARN, middle_center);
+  // info diagnosis: penyebab reset dan penyebab bangun
+  snprintf(b, sizeof b, "rst %d / wake %d", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
+  text(b, 312, 20, &fonts::DejaVu12, C_DIM, middle_right);
+  if (peek) text("Touch to stay awake", 312, 160, &fonts::DejaVu12, C_WARN, middle_right);
   text("Previous:", 8, 160, &fonts::FreeSans9pt7b, C_DIM);
   for (int i = 1; i < SLEEP_LOG; i++) {
     const SleepRec &p = sleepLog[i];
@@ -462,6 +469,7 @@ static void buttonLoop() {
   bool wp = w && !wakeDown && millis() - lastPress > 250, bp = b && !bootDown;
   wakeDown = w; bootDown = b;
   if (!wp && !bp) return;
+  if (wp) peek = false;
   lastPress = millis();
   bool alerting = scr == ALERT;
   audioStop();
@@ -499,6 +507,24 @@ static void notice(const char *a, const char *b) {
   lastTouch = millis(); dirty = true;
 }
 
+static void goSleep() {
+  audioStop(); codec.end();
+  sleepMark(prefs);
+  prefs.end(); SD_MMC.end();
+  sleepNow();
+}
+
+// Setelah bangun, tidur lagi dalam 10 detik bila tidak disentuh.
+// Bila WiFi masih mengukur selisih jam, ditunggu paling lama 25 detik.
+static void peekLoop() {
+  if (!peek) return;
+  if (scr != SLEEPINFO) { peek = false; return; }
+  uint32_t t = millis() - peekSince;
+  bool measuring = netSsid.length() && !sleepLog[0].measured;
+  if (t < 10000 || (measuring && t < 25000)) return;
+  goSleep();
+}
+
 // Tahan USER/BOOT 2 detik untuk deep sleep
 static void sleepHoldLoop() {
   static bool armed = false;   // tombol harus pernah dilepas sejak menyala
@@ -511,9 +537,7 @@ static void sleepHoldLoop() {
   if (pomoRunning) { notice("Pomodoro running", "Pause it before sleeping"); return; }
   if (!timeValid) { notice("Clock not set", "Cannot run sleep test"); return; }
   notice("Deep sleep test", "Adhan will NOT sound while asleep");
-  audioStop(); codec.end();
-  prefs.end(); SD_MMC.end();
-  sleepNow();
+  goSleep();
 }
 
 static void alertLoop() {
@@ -560,8 +584,9 @@ void setup() {
   timeValid = time(nullptr) > 1750000000;   // jam bertahan setelah restart lunak
   wifiBegin();
   sleepLoadLog(prefs);
-  if (fromSleep) { sleepAddRecord(prefs); scr = SLEEPINFO; }
-  lastTouch = millis();
+  sleepCheck(prefs);
+  if (fromSleep) { sleepAddRecord(prefs); scr = SLEEPINFO; peek = true; }
+  lastTouch = millis(); peekSince = millis();
 }
 
 void loop() {
@@ -574,13 +599,14 @@ void loop() {
     int x, y;
     bool t = readTouch(x, y);
     if (t && !down && !asleep) { lastTouch = millis(); tap(x, y); }   // layar mati: sentuhan diabaikan
-    if (t) lastTouch = millis();
+    if (t) { lastTouch = millis(); peek = false; }
     if (!t || scr != POMOSET) sliding = false;
     else if (sliding && pomoFromX(x) != pomoEdit) { pomoEdit = pomoFromX(x); dirty = true; }   // geser slider
     down = t;
     buttonLoop();
     pomoLoop();
     sleepHoldLoop();
+    peekLoop();
   }
   static uint32_t seenNtp = 0;
   if (ntpCount != seenNtp) {

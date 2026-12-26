@@ -26,7 +26,7 @@ v0.6: tambah Calculator, Pomodoro (15/25 menit atau custom 1-90 lewat slider, is
 (Easy/Medium/Hard menurut jumlah angka awal; permainan tersimpan).
 v0.7: angka hasil Calculator lebih besar.
 v0.8-test: uji deep sleep. Tahan USER/BOOT 2 detik untuk tidur, tekan untuk bangun.
-Azan TIDAK berbunyi selama tidur. Jam dari internet yang terlambat kini tetap dipakai.
+Tidur lagi otomatis 10 detik bila tidak disentuh. Azan TIDAK berbunyi selama tidur. Jam dari internet yang terlambat kini tetap dipakai.
 
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 
