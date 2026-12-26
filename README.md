@@ -22,6 +22,9 @@ v0.3: tampilan bahasa Inggris, perbaikan layar tidak menyala lagi, pilihan "Scre
 
 v0.4: tombol wake juga mematikan layar.
 v0.5: layar mati hanya bisa dinyalakan lewat tombol wake atau boot.
+v0.6: tambah Calculator, Pomodoro (15/25 menit atau custom 1-90 lewat slider, istirahat 5 menit), dan Sudoku
+(Easy/Medium/Hard menurut jumlah angka awal; permainan tersimpan).
+v0.7: angka hasil Calculator lebih besar.
 
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 

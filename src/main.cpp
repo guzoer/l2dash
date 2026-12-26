@@ -1,9 +1,10 @@
-// L2 Dash: menu dan jadwal sholat untuk Wio Tracker L2 Pro
+// L2 Dash: menu, jadwal sholat, kalkulator, pomodoro, sudoku untuk Wio Tracker L2 Pro
 #include "hw.h"
 #include "audio.h"
 #include "cities.h"
 #include "prayer.h"
 #include "home.h"
+#include "apps.h"
 #include "net.h"
 #include <Preferences.h>
 #include <sys/time.h>
@@ -25,7 +26,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -34,6 +35,18 @@ static uint8_t offIdx = 1;   // layar mati setelah: 1 menit, 5 menit, atau tidak
 static const uint32_t OFF_MS[3] = {60000, 300000, 0};
 static const char *OFF_NAME[3] = {"1 min", "5 min", "Never"};
 static int editY = 2026, editMo = 12, editD = 26, editH = 12, editMi = 0;
+
+static Calc calc;
+static Sudoku sdk;
+static int sdkSel = -1;
+// Pomodoro tetap berjalan walau pindah layar atau layar mati
+static int pomoFocus = 25, pomoDone = 0;
+static int pomoCustom = 50, pomoEdit = 50;   // menit custom tersimpan dan yang sedang diatur
+static bool sliding = false;
+static bool pomoRunning = false, pomoBreak = false;
+static uint32_t pomoLeft = 25 * 60000UL, pomoTick = 0;
+static uint32_t pomoTotal() { return (pomoBreak ? 5 : pomoFocus) * 60000UL; }
+static void pomoReset() { pomoRunning = false; pomoLeft = pomoTotal(); }
 
 static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 
@@ -174,14 +187,6 @@ static void drawHome() {
   renderHome(g, d);
 }
 
-static void drawMenu() {
-  header("Menu");
-  button(8, 48, 304, 40, "Prayer Times");
-  button(8, 94, 304, 40, "Select City");
-  button(8, 140, 304, 40, "Settings");
-  button(8, 186, 304, 40, cfg.mute ? "Mute: ON" : "Mute: off", cfg.mute ? C_WARN : C_CARD, cfg.mute ? C_BG : C_TXT);
-}
-
 static void drawPrayer() {
   header(cityName() + " " + tzName());
   struct tm t = localNow(); int p[NPRAY]; todayTimes(t, p);
@@ -235,11 +240,21 @@ static void drawAlert() {
   button(60, 170, 200, 50, "Stop", C_ACC);
 }
 
+static int pomoSec() { return (pomoLeft + 999) / 1000; }
+static void drawPomo() {
+  renderPomo(g, {pomoSec(), (int)(pomoTotal() / 1000), pomoRunning, pomoBreak, pomoFocus, pomoDone, pomoCustom});
+}
+
 static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
     case HOME: drawHome(); break;
-    case MENU: drawMenu(); break;
+    case MENU: renderMenu(g, cfg.mute); break;
+    case CALC: renderCalc(g, calc); break;
+    case POMO: drawPomo(); break;
+    case POMOSET: renderPomoSet(g, pomoEdit); break;
+    case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
+    case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
     case PROV: drawList("Select province", NPROV + 2, [](int i) {
         return i == 0 ? String("Jakarta (default)") : i == 1 ? String("Use GPS") : String(PROVINCES[i - 2].name); }); break;
@@ -267,7 +282,9 @@ static void openClock() {
 static void tap(int x, int y) {
   dirty = true;
   if (scr == ALERT) { if (in(x, y, 60, 170, 200, 50)) { audioStop(); go(HOME); } return; }
-  if (scr != HOME && in(x, y, 0, 0, 76, 40)) { audioStop(); go(HOME); return; }
+  if (scr == POMOSET && in(x, y, 0, 0, 76, 40)) { go(POMO); return; }
+  bool calcScr = scr == CALC;   // tombol Home kalkulator lebih sempit dan tinggi
+  if (scr != HOME && scr != SUDOKU && in(x, y, 0, 0, calcScr ? 60 : 76, calcScr ? 62 : 40)) { audioStop(); go(HOME); return; }
   switch (scr) {
     case HOME:
       if (y >= 140) go(PRAYER);
@@ -275,11 +292,61 @@ static void tap(int x, int y) {
       else if (!timeValid) openClock();
       else go(MENU);
       break;
-    case MENU:
-      if (y >= 48 && y < 88) go(PRAYER);
-      else if (y >= 94 && y < 134) go(PROV);
-      else if (y >= 140 && y < 180) go(SETTINGS);
-      else if (y >= 186 && y < 226) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
+    case MENU: {
+      if (y < 46 || y >= 238) break;
+      int i = (y - 46) / 48 * 2 + (x >= 160);
+      if (i >= 6) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
+      else if (i == 0) go(PRAYER);
+      else if (i == 1) go(PROV);
+      else if (i == 2) go(CALC);
+      else if (i == 3) go(POMO);
+      else if (i == 4) go(sdk.ready && !sdkSolved(sdk) ? SUDOKU : SDKMENU);
+      else go(SETTINGS);
+    } break;
+    case CALC:
+      if (y >= 64 && y < 239) calc.key(CALC_KEYS[min((y - 64) / 35, 4) * 4 + constrain((x - 4) / 79, 0, 3)]);
+      break;
+    case POMO:
+      audioStop();
+      if (x < 214) break;
+      if (y >= 46 && y < 122) { pomoFocus = POMO_MIN[(y - 46) / 38]; pomoBreak = false; pomoReset(); prefs.putUChar("pomo", pomoFocus); }
+      else if (y >= 122 && y < 160) { pomoEdit = pomoCustom; go(POMOSET); }
+      else if (y >= 162 && y < 200) { pomoRunning = !pomoRunning; pomoTick = millis(); }
+      else if (y >= 202) { pomoBreak = false; pomoReset(); }
+      break;
+    case POMOSET:
+      if (y >= 130 && y < 188) {
+        if (x < 58) pomoEdit = max(pomoEdit - 1, POMO_LO);
+        else if (x >= 262) pomoEdit = min(pomoEdit + 1, POMO_HI);
+        else { sliding = true; pomoEdit = pomoFromX(x); }
+      } else if (y >= 194 && in(x, y, 60, 194, 200, 46)) {
+        pomoCustom = pomoFocus = pomoEdit;
+        pomoBreak = false; pomoReset();
+        prefs.putUChar("pomo", pomoFocus); prefs.putUChar("pomoC", pomoCustom);
+        go(POMO);
+      }
+      break;
+    case SUDOKU:
+      if (x < 240) {
+        int c = (x - SDK_X) / SDK_C, r = (y - SDK_Y) / SDK_C;
+        if (c >= 0 && c < 9 && r >= 0 && r < 9) sdkSel = r * 9 + c;
+      } else if (y < 38) go(HOME);
+      else if (y >= 204) go(SDKMENU);
+      else if (y >= 40 && y < 200) {
+        int i = (y - 40) / 32 * 2 + (x >= 279);
+        if (sdkSel >= 0 && !sdk.given[sdkSel] && !sdkSolved(sdk)) {
+          sdk.cell[sdkSel] = i < 9 ? i + 1 : 0;
+          prefs.putBytes("sdk", &sdk, sizeof(sdk));
+        }
+      }
+      break;
+    case SDKMENU:
+      if (x < 40 || x >= 280) break;
+      if (y >= 48 && y < 186) {
+        g.fillScreen(C_BG); text("Generating...", 160, 120, &fonts::FreeSans12pt7b, C_TXT, middle_center); g.pushSprite(0, 0);
+        sdkNew(sdk, (y - 48) / 46, esp_random);
+        sdkSel = -1; prefs.putBytes("sdk", &sdk, sizeof(sdk)); lastTouch = millis(); go(SUDOKU);
+      } else if (y >= 188 && y < 228 && sdk.ready && !sdkSolved(sdk)) go(SUDOKU);
       break;
     case PRAYER: {
       int i = (y - 42) / 28;
@@ -378,6 +445,26 @@ static void buttonLoop() {
   if (asleep || alerting || bp) wake(); else screenOff();
 }
 
+static void pomoLoop() {
+  if (!pomoRunning) return;
+  uint32_t now = millis(), step = now - pomoTick;
+  int before = pomoSec();
+  pomoTick = now;
+  if (step < pomoLeft) {
+    pomoLeft -= step;
+    if (scr == POMO) {
+      lastTouch = now;   // layar tidak mati sendiri saat timer dilihat
+      if (pomoSec() != before) dirty = true;
+    }
+    return;
+  }
+  if (!pomoBreak) pomoDone++;
+  pomoBreak = !pomoBreak;
+  pomoReset();
+  wake();
+  if (scr != ALERT) { go(POMO); if (!cfg.mute) startBeep(); }
+}
+
 static void alertLoop() {
   static int lastKey = -1;
   if (!timeValid) return;
@@ -409,6 +496,10 @@ void setup() {
   if (cfg.city >= (int)(sizeof(CITIES) / sizeof(CITIES[0]))) cfg.city = -1;
   lcd.backlight().setBrightness(cfg.bright);
   offIdx = prefs.getUChar("off", 1) % 3;
+  pomoFocus = constrain((int)prefs.getUChar("pomo", 25), POMO_LO, POMO_HI);
+  pomoCustom = constrain((int)prefs.getUChar("pomoC", 50), POMO_LO, POMO_HI);
+  pomoReset();
+  if (prefs.getBytesLength("sdk") == sizeof(sdk)) prefs.getBytes("sdk", &sdk, sizeof(sdk));
 
   SD_MMC.setPins(2, 3, 1);
   sdOk = SD_MMC.begin("/sdcard", true);
@@ -430,8 +521,11 @@ void loop() {
     bool t = readTouch(x, y);
     if (t && !down && !asleep) { lastTouch = millis(); tap(x, y); }   // layar mati: sentuhan diabaikan
     if (t) lastTouch = millis();
+    if (!t || scr != POMOSET) sliding = false;
+    else if (sliding && pomoFromX(x) != pomoEdit) { pomoEdit = pomoFromX(x); dirty = true; }   // geser slider
     down = t;
     buttonLoop();
+    pomoLoop();
   }
   if (millis() - lastSec > 500) {
     lastSec = millis();
