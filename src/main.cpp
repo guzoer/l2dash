@@ -7,6 +7,7 @@
 #include "apps.h"
 #include "player.h"
 #include "games_ui.h"
+#include "chess_ui.h"
 #include "net.h"
 #include <Preferences.h>
 #include <sys/time.h>
@@ -28,7 +29,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -57,6 +58,11 @@ static Toe toe;
 static Tally fourTally, toeTally, duoTally;
 static bool toeDuo = false, fourDuo = false;
 static Tally duo4Tally;
+static ChessGame chs;
+static Tally chessTally, chessDuo;
+static int chessLevel = 0;            // 0 Easy, 1 Medium, 2 Hard, 3 = 2 Players
+static uint32_t chessDeadline = 0;
+static bool chessTimeUp() { return (int32_t)(millis() - chessDeadline) >= 0; }
 static uint32_t cpuAt = 0, mineTick = 0;
 static void saveTally() { prefs.putBytes("tally4", &fourTally, sizeof(Tally)); prefs.putBytes("tally3", &toeTally, sizeof(Tally)); }
 static void count(Tally &t, int winner) {
@@ -287,12 +293,27 @@ static void thinkTick() {
   audioLoop();
   if (player.loop()) dirty = true;
 }
+static void chessCount() {
+  bool duo = chessLevel == 3;
+  if (!chs.result) return;
+  Tally &t = duo ? chessDuo : chessTally;
+  if (chs.result > CH_BLACK) t.draw++;
+  else if ((chs.result == CH_WHITE) == (duo || chs.playerWhite)) t.you++;
+  else t.cpu++;
+  prefs.putBytes(duo ? "chDuo" : "chTal", &t, sizeof(Tally));
+}
 // CPU melangkah sesaat setelah pemain, agar bidak pemain terlihat dulu
 static void cpuLoop() {
   if (!cpuAt || (int32_t)(millis() - cpuAt) < 0) return;
   cpuAt = 0;
   if (four.cpuTurn) { four.play(four.cpuMove(fourTally.hard, esp_random), 2); count(fourTally, four.winner); }
   if (toe.cpuTurn) { toe.play(toe.cpuMove(toeTally.hard, esp_random), 2); count(toeTally, toe.winner); }
+  if (chs.cpuTurn(chessLevel == 3) && !chs.picking) {
+    chessDeadline = millis() + 6000;   // batas waktu berpikir
+    chs.cpuMove(chessLevel, esp_random, thinkTick, chessTimeUp);
+    chessCount();
+    if (scr == CHESS) dirty = true;
+  }
   if (scr == FOUR || scr == TOE) dirty = true;
 }
 // Waktu Minesweeper hanya berjalan selama papannya terlihat
@@ -315,6 +336,7 @@ static void draw() {
     case MINES: renderMines(g, mines); break;
     case FOUR: renderFour(g, four, fourDuo ? duo4Tally : fourTally, fourDuo); break;
     case TOE: renderToe(g, toe, toeDuo ? duoTally : toeTally, toeDuo); break;
+    case CHESS: renderChess(g, chs, chessLevel == 3 ? chessDuo : chessTally, chessLevel, chessLevel == 3); break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -347,7 +369,7 @@ static void tap(int x, int y) {
   if (scr == POMOSET && in(x, y, 0, 0, 76, 40)) { go(POMO); return; }
   bool calcScr = scr == CALC;   // tombol Home kalkulator lebih sempit dan tinggi
   if (scr == LIBRARY && in(x, y, 0, 0, 76, 40)) { go(PLAYER); return; }
-  bool board = scr == MINES || scr == FOUR || scr == TOE;   // pojok kiri atas = papan
+  bool board = scr == MINES || scr == FOUR || scr == TOE || scr == CHESS;   // pojok kiri atas = papan
   if (board && x >= 240 && y < 40) { go(GAMES); return; }
   if (scr != HOME && scr != SUDOKU && !board && in(x, y, 0, 0, calcScr ? 60 : 76, calcScr ? 62 : 40)) { audioStop(); go(HOME); return; }
   switch (scr) {
@@ -370,10 +392,13 @@ static void tap(int x, int y) {
       else go(SETTINGS);
     } break;
     case GAMES: {
-      if (y < 52 || y >= 224) break;
-      int i = (y - 52) / 90 * 2 + (x >= 160);
+      if (y < 46 || y >= 232) break;
+      int row = (y - 46) / 64, i = row == 2 ? 4 : row * 2 + (x >= 160);
       if (i == 0) go(sdk.ready && !sdkSolved(sdk) ? SUDOKU : SDKMENU);
-      else go(i == 1 ? MINES : i == 2 ? FOUR : TOE);
+      else if (i == 4) {
+        go(CHESS);
+        if (chs.cpuTurn(chessLevel == 3)) cpuAt = (millis() + 600) | 1;
+      } else go(i == 1 ? MINES : i == 2 ? FOUR : TOE);
     } break;
     case MINES:
       if (x < 240) {
@@ -422,6 +447,27 @@ static void tap(int x, int y) {
         saveTally(); prefs.putBool("duo", toeDuo);
       }
       break;
+    case CHESS: {
+      bool duo = chessLevel == 3;
+      bool popup = x >= 36 && x < 208 && y >= 110 && y < 154;
+      if (chs.picking) {   // pilih warna; ketuk di luar = batal
+        if (popup) chs.reset(x < 122); else chs.picking = false;
+      } else if (chs.promoFrom >= 0) {
+        static const int P[4] = {chess::Queen, chess::Rook, chess::Bishop, chess::Knight};
+        if (popup && chs.promote(P[min((x - 36) / 43, 3)])) chessCount();
+        else chs.promoFrom = chs.promoTo = -1;
+      } else if (x < 240) {
+        if (!chs.cpuTurn(duo) && chs.touch(chessSquareAt(chs, x, y))) chessCount();
+      }
+      else if (y >= 204) chs.picking = true;
+      else if (y >= 164 && y < 200) {   // Easy -> Medium -> Hard -> 2 Players, papan tetap
+        chessLevel = (chessLevel + 1) % 4;
+        chs.sel = -1;
+        prefs.putInt("chLvl", chessLevel);
+      }
+      // jeda lebih lama setelah ganti level, agar masih bisa diganti lagi
+      cpuAt = chs.cpuTurn(chessLevel == 3) ? (millis() + (x >= 240 ? 1500 : 350)) | 1 : cpuAt;
+    } break;
     case PLAYER:
       if (y < 40) { if (x >= 232) { player.scan(prefs); libPage = player.cur / LIB_ROWS; go(LIBRARY); } }
       else if (x >= 272 && y >= 52 && y < 160 && (y < 96 || y >= 114)) {
@@ -654,6 +700,9 @@ void setup() {
   wifiBegin();
   audioHook = playerPauseForAlarm;
   gameTick = thinkTick;
+  chessLevel = constrain(prefs.getInt("chLvl", 0), 0, 3);
+  if (prefs.getBytesLength("chTal") == sizeof(Tally)) prefs.getBytes("chTal", &chessTally, sizeof(Tally));
+  if (prefs.getBytesLength("chDuo") == sizeof(Tally)) prefs.getBytes("chDuo", &chessDuo, sizeof(Tally));
   toeDuo = prefs.getBool("duo", false);
   fourDuo = prefs.getBool("duoF", false);
   if (prefs.getBytesLength("duo4") == sizeof(Tally)) prefs.getBytes("duo4", &duo4Tally, sizeof(Tally));

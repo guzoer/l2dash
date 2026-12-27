@@ -9,9 +9,9 @@ struct Tally { int you = 0, cpu = 0, draw = 0; bool hard = false; };
 template <class G> void renderGames(G &g) {
   aButton(g, 4, 4, 68, 32, "Home");
   aText(g, "Games", 82, 20, &fonts::FreeSansBold9pt7b, A_TXT, middle_left);
-  const char *n[4] = {"Sudoku", "Minesweeper", "Connect Four", "Tic-Tac-Toe"};
-  for (int i = 0; i < 4; i++)
-    aButton(g, 8 + (i % 2) * 154, 52 + (i / 2) * 90, 150, 82, n[i], A_CARD, A_TXT, &fonts::FreeSansBold9pt7b);
+  const char *n[5] = {"Sudoku", "Minesweeper", "Connect Four", "Tic-Tac-Toe", "Chess"};
+  for (int i = 0; i < 5; i++)
+    aButton(g, 8 + (i % 2) * 154, 46 + (i / 2) * 64, i == 4 ? 304 : 150, 58, n[i], A_CARD, A_TXT, &fonts::FreeSansBold9pt7b);
 }
 
 template <class G> void renderMines(G &g, const Mines &m) {
