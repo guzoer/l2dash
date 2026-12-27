@@ -6,6 +6,7 @@
 #include "home.h"
 #include "apps.h"
 #include "player.h"
+#include "games_ui.h"
 #include "net.h"
 #include <Preferences.h>
 #include <sys/time.h>
@@ -27,7 +28,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -50,6 +51,19 @@ static uint32_t pomoTotal() { return (pomoBreak ? 5 : pomoFocus) * 60000UL; }
 static void pomoReset() { pomoRunning = false; pomoLeft = pomoTotal(); }
 
 static int libPage = 0;
+static Mines mines;
+static Four four;
+static Toe toe;
+static Tally fourTally, toeTally, duoTally;
+static bool toeDuo = false, fourDuo = false;
+static Tally duo4Tally;
+static uint32_t cpuAt = 0, mineTick = 0;
+static void saveTally() { prefs.putBytes("tally4", &fourTally, sizeof(Tally)); prefs.putBytes("tally3", &toeTally, sizeof(Tally)); }
+static void count(Tally &t, int winner) {
+  if (!winner) return;
+  if (winner == 1) t.you++; else if (winner == 2) t.cpu++; else t.draw++;
+  saveTally();
+}
 static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 
 static double curLat() { return cfg.city >= 0 ? CITIES[cfg.city].lat : cfg.city == -2 ? cfg.gpsLat : -6.1754; }
@@ -269,6 +283,24 @@ static void spectrumLoop() {
   lcd.setClipRect(0, SPEC_Y, 272, SPEC_H); g.pushSprite(0, 0); lcd.clearClipRect();
 }
 
+static void thinkTick() {
+  audioLoop();
+  if (player.loop()) dirty = true;
+}
+// CPU melangkah sesaat setelah pemain, agar bidak pemain terlihat dulu
+static void cpuLoop() {
+  if (!cpuAt || (int32_t)(millis() - cpuAt) < 0) return;
+  cpuAt = 0;
+  if (four.cpuTurn) { four.play(four.cpuMove(fourTally.hard, esp_random), 2); count(fourTally, four.winner); }
+  if (toe.cpuTurn) { toe.play(toe.cpuMove(toeTally.hard, esp_random), 2); count(toeTally, toe.winner); }
+  if (scr == FOUR || scr == TOE) dirty = true;
+}
+// Waktu Minesweeper hanya berjalan selama papannya terlihat
+static void mineLoop() {
+  if (scr != MINES || asleep || !mines.placed || mines.won || mines.lost) { mineTick = millis(); return; }
+  if (millis() - mineTick >= 1000) { mineTick += 1000; mines.sec++; dirty = true; }
+}
+
 static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
@@ -279,6 +311,10 @@ static void draw() {
     case POMOSET: renderPomoSet(g, pomoEdit); break;
     case PLAYER: drawPlayer(); break;
     case LIBRARY: drawLibrary(); break;
+    case GAMES: renderGames(g); break;
+    case MINES: renderMines(g, mines); break;
+    case FOUR: renderFour(g, four, fourDuo ? duo4Tally : fourTally, fourDuo); break;
+    case TOE: renderToe(g, toe, toeDuo ? duoTally : toeTally, toeDuo); break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -311,7 +347,9 @@ static void tap(int x, int y) {
   if (scr == POMOSET && in(x, y, 0, 0, 76, 40)) { go(POMO); return; }
   bool calcScr = scr == CALC;   // tombol Home kalkulator lebih sempit dan tinggi
   if (scr == LIBRARY && in(x, y, 0, 0, 76, 40)) { go(PLAYER); return; }
-  if (scr != HOME && scr != SUDOKU && in(x, y, 0, 0, calcScr ? 60 : 76, calcScr ? 62 : 40)) { audioStop(); go(HOME); return; }
+  bool board = scr == MINES || scr == FOUR || scr == TOE;   // pojok kiri atas = papan
+  if (board && x >= 240 && y < 40) { go(GAMES); return; }
+  if (scr != HOME && scr != SUDOKU && !board && in(x, y, 0, 0, calcScr ? 60 : 76, calcScr ? 62 : 40)) { audioStop(); go(HOME); return; }
   switch (scr) {
     case HOME:
       if (y >= 140) go(PRAYER);
@@ -327,10 +365,63 @@ static void tap(int x, int y) {
       else if (i == 1) go(PROV);
       else if (i == 2) go(CALC);
       else if (i == 3) go(POMO);
-      else if (i == 4) go(sdk.ready && !sdkSolved(sdk) ? SUDOKU : SDKMENU);
+      else if (i == 4) go(GAMES);
       else if (i == 5) { player.scan(prefs); go(PLAYER); }
       else go(SETTINGS);
     } break;
+    case GAMES: {
+      if (y < 52 || y >= 224) break;
+      int i = (y - 52) / 90 * 2 + (x >= 160);
+      if (i == 0) go(sdk.ready && !sdkSolved(sdk) ? SUDOKU : SDKMENU);
+      else go(i == 1 ? MINES : i == 2 ? FOUR : TOE);
+    } break;
+    case MINES:
+      if (x < 240) {
+        int c = (x - 3) / 26, r = (y - 3) / 26;
+        if (x >= 3 && y >= 3 && c < 9 && r < 9) {
+          if (!mines.placed) mineTick = millis();
+          mines.tap(r * 9 + c, esp_random);
+        }
+      }
+      else if (y >= 204) mines.reset();
+      else if (y >= 94 && y < 140) mines.flagMode = false;
+      else if (y >= 140 && y < 188) mines.flagMode = true;
+      break;
+    case FOUR:
+      if (x < 240) {
+        if (!four.cpuTurn && four.play(constrain((x - 2) * 7 / 236, 0, 6), fourDuo ? four.turn() : 1)) {
+          if (fourDuo) four.cpuTurn = false;
+          count(fourDuo ? duo4Tally : fourTally, four.winner);
+          if (fourDuo) prefs.putBytes("duo4", &duo4Tally, sizeof(Tally));
+          if (four.cpuTurn) cpuAt = (millis() + 350) | 1;
+        }
+      }
+      else if (y >= 204) four.reset();
+      else if (y >= 160 && y < 200) {   // Easy -> Hard -> 2 Players
+        if (fourDuo) { fourDuo = false; fourTally.hard = false; four.reset(); }
+        else if (fourTally.hard) { fourDuo = true; four.reset(); }
+        else fourTally.hard = true;
+        saveTally(); prefs.putBool("duoF", fourDuo);
+      }
+      break;
+    case TOE:
+      if (x < 234) {
+        int c = (x - 6) / 76, r = (y - 6) / 76;
+        if (!toe.cpuTurn && x >= 6 && y >= 6 && c < 3 && r < 3 && toe.play(r * 3 + c, toeDuo ? toe.turn() : 1)) {
+          if (toeDuo) toe.cpuTurn = false;
+          count(toeDuo ? duoTally : toeTally, toe.winner);
+          if (toeDuo) prefs.putBytes("duo3", &duoTally, sizeof(Tally));
+          if (toe.cpuTurn) cpuAt = (millis() + 350) | 1;
+        }
+      }
+      else if (y >= 204) toe.reset();
+      else if (y >= 162 && y < 200) {   // Easy -> Hard -> 2 Players
+        if (toeDuo) { toeDuo = false; toeTally.hard = false; toe.reset(); }
+        else if (toeTally.hard) { toeDuo = true; toe.reset(); }
+        else toeTally.hard = true;
+        saveTally(); prefs.putBool("duo", toeDuo);
+      }
+      break;
     case PLAYER:
       if (y < 40) { if (x >= 232) { player.scan(prefs); libPage = player.cur / LIB_ROWS; go(LIBRARY); } }
       else if (x >= 272 && y >= 52 && y < 160 && (y < 96 || y >= 114)) {
@@ -562,6 +653,13 @@ void setup() {
   timeValid = time(nullptr) > 1750000000;   // jam bertahan setelah restart lunak
   wifiBegin();
   audioHook = playerPauseForAlarm;
+  gameTick = thinkTick;
+  toeDuo = prefs.getBool("duo", false);
+  fourDuo = prefs.getBool("duoF", false);
+  if (prefs.getBytesLength("duo4") == sizeof(Tally)) prefs.getBytes("duo4", &duo4Tally, sizeof(Tally));
+  if (prefs.getBytesLength("duo3") == sizeof(Tally)) prefs.getBytes("duo3", &duoTally, sizeof(Tally));
+  if (prefs.getBytesLength("tally4") == sizeof(Tally)) prefs.getBytes("tally4", &fourTally, sizeof(Tally));
+  if (prefs.getBytesLength("tally3") == sizeof(Tally)) prefs.getBytes("tally3", &toeTally, sizeof(Tally));
   lastTouch = millis();
 }
 
@@ -571,6 +669,8 @@ void loop() {
   audioLoop();
   if (player.loop() && (scr == PLAYER || scr == LIBRARY)) dirty = true;
   spectrumLoop();
+  cpuLoop();
+  mineLoop();
   gpsLoop();
   if (millis() - lastPoll > 30) {
     lastPoll = millis();

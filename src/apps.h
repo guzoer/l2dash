@@ -28,7 +28,7 @@ void aButton(G &g, int x, int y, int w, int h, const char *s, uint16_t col = A_C
 template <class G> void renderMenu(G &g, bool mute) {
   aButton(g, 4, 4, 68, 32, "Home");
   aText(g, "Menu", 82, 20, &fonts::FreeSansBold9pt7b, A_TXT, middle_left);
-  const char *lab[8] = {"Prayer Times", "Select City", "Calculator", "Pomodoro", "Sudoku", "Player", "Settings",
+  const char *lab[8] = {"Prayer Times", "Select City", "Calculator", "Pomodoro", "Games", "Player", "Settings",
                         mute ? "Mute: ON" : "Mute: off"};
   for (int i = 0; i < 8; i++) {
     bool m = i == 7 && mute;

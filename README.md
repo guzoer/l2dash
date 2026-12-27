@@ -27,6 +27,7 @@ v0.6: tambah Calculator, Pomodoro (15/25 menit atau custom 1-90 lewat slider, is
 v0.7: angka hasil Calculator lebih besar.
 v0.8: tambah Player (MP3 di folder /music): Library, seek, volume, spektrum, sleep timer.
 Musik tetap jalan saat layar mati dan dijeda saat azan atau alarm berbunyi.
+v0.9: menu Games berisi Sudoku, Minesweeper (9x9, 10 ranjau), Connect Four, dan Tic-Tac-Toe (dua terakhir: Easy, Hard, atau 2 Players).
 
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 
