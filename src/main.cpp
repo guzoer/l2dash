@@ -8,6 +8,7 @@
 #include "player.h"
 #include "games_ui.h"
 #include "chess_ui.h"
+#include "weather_ui.h"
 #include "sleeptest.h"
 #include "net.h"
 #include <Preferences.h>
@@ -30,7 +31,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS, SLEEPINFO };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS, SLEEPINFO, WEATHER };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -162,13 +163,13 @@ static void wifiLoop() {
   }
 }
 // Kota berganti: buang cuaca lama dan ambil ulang
-static void cityChanged() { net.hasWx = false; netDue = true; save(); }
+static void cityChanged() { net.hasWx = false; net.hN = 0; netDue = true; save(); }
 
 // ---------- Tampilan ----------
-#define C_BG   0x0000
-#define C_CARD 0x18E3
+#define C_BG   0x10A5
+#define C_CARD 0x1928
 #define C_ACC  0x2D6B
-#define C_DIM  0x8410
+#define C_DIM  0x9D18
 #define C_WARN 0xFD20
 #define C_TXT  0xFFFF
 
@@ -183,7 +184,7 @@ static void text(const String &s, int x, int y, const lgfx::IFont *f, uint16_t c
 static String hm(int m) { char b[6]; snprintf(b, sizeof b, "%02d:%02d", (m / 60) % 24, m % 60); return b; }
 static void header(const String &title) {
   button(4, 4, 68, 32, "Home");
-  text(title, 82, 20, &fonts::FreeSansBold9pt7b, C_TXT);
+  text(title, 82, 20, &fonts::FreeSansBold9pt7b, H_YEL);
 }
 
 static void drawHome() {
@@ -356,6 +357,24 @@ static void drawSleepInfo() {
   }
 }
 
+// Susun jam yang belum lewat (paling banyak 24)
+static void drawWeather() {
+  static HourWx h[24];
+  int n = 0, count = net.hN;
+  time_t now = time(nullptr);
+  for (int i = 0; i < count && n < 24; i++) {
+    if (timeValid && net.hAt[i] + 3600 <= (uint32_t)now) continue;
+    time_t local = net.hAt[i] + curTz() * 3600;
+    struct tm t; gmtime_r(&local, &t);
+    h[n++] = {t.tm_hour, t.tm_wday, net.hTemp[i], net.hCode[i], net.hRain[i]};
+  }
+  page = constrain(page, 0, wxPages(n) - 1);
+  String city = cityName();
+  const char *note = !netSsid.length() ? "No wifi.txt on SD card" : net.busy || netDue ? "Loading..."
+                     : net.failed ? "No connection. Tap Refresh." : "No data. Tap Refresh.";
+  renderHours(g, {h, n, page, city.c_str(), note, net.busy || (netDue && netSsid.length())});
+}
+
 static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
@@ -372,6 +391,7 @@ static void draw() {
     case TOE: renderToe(g, toe, toeDuo ? duoTally : toeTally, toeDuo); break;
     case CHESS: renderChess(g, chs, chessLevel == 3 ? chessDuo : chessTally, chessLevel, chessLevel == 3); break;
     case SLEEPINFO: drawSleepInfo(); break;
+    case WEATHER: drawWeather(); break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -411,7 +431,10 @@ static void tap(int x, int y) {
   switch (scr) {
     case HOME:
       if (y >= 140) go(PRAYER);
-      else if (x >= 188 && y < 126) netDue = true;   // ketuk cuaca: perbarui
+      else if (x >= 188 && y < 126) {   // ketuk cuaca: prediksi per jam
+        go(WEATHER);
+        if (!net.hN || millis() - net.wxAt > 1800000UL) netDue = true;
+      }
       else if (!timeValid) openClock();
       else go(MENU);
       break;
@@ -592,6 +615,13 @@ static void tap(int x, int y) {
         else { selProv = i - 2; go(CITY); }
       }
     } break;
+    case WEATHER:
+      if (y >= 200) {
+        if (x < 106) page = max(page - 1, 0);
+        else if (x < 214) netDue = true;
+        else page++;   // dibatasi saat digambar
+      }
+      break;
     case SETTINGS:
       if (in(x, y, 4, 42, 312, 34)) cfg.fajr = cfg.fajr == 20 ? 18 : 20;
       else if (y >= 80 && y < 114) { cfg.bright = constrain(cfg.bright + (x < 160 ? -30 : 30), 30, 240); lcd.backlight().setBrightness(cfg.bright); }

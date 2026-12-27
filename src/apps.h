@@ -4,14 +4,14 @@
 #include "calc.h"
 #include "sudoku.h"
 
-#define A_CARD 0x18E3
+#define A_CARD 0x1928   // tema sama dengan layar utama
 #define A_ACC  0x2D6B
-#define A_DIM  0x8410
+#define A_DIM  0x9D18
 #define A_WARN 0xFD20
 #define A_YEL  0xFE47
 #define A_BLUE 0x6E5F
 #define A_TXT  0xFFFF
-#define A_BG   0x0000
+#define A_BG   0x10A5
 
 template <class G>
 void aText(G &g, const char *s, int x, int y, const lgfx::IFont *f, uint16_t col, textdatum_t d = middle_center) {
@@ -24,15 +24,25 @@ void aButton(G &g, int x, int y, int w, int h, const char *s, uint16_t col = A_C
   aText(g, s, x + w / 2, y + h / 2, f, txt);
 }
 
+// Tombol menu dengan garis warna di kiri
+template <class G>
+void aStripe(G &g, int x, int y, int w, int h, const char *s, uint16_t stripe, const lgfx::IFont *f = &fonts::FreeSans9pt7b,
+             uint16_t col = A_CARD, uint16_t txt = A_TXT) {
+  g.fillRoundRect(x, y, w, h, 8, col);
+  g.fillRoundRect(x + 6, y + 9, 5, h - 18, 2, stripe);
+  aText(g, s, x + w / 2 + 5, y + h / 2, f, txt);
+}
+
 // ---------- Menu: dua kolom ----------
 template <class G> void renderMenu(G &g, bool mute) {
   aButton(g, 4, 4, 68, 32, "Home");
-  aText(g, "Menu", 82, 20, &fonts::FreeSansBold9pt7b, A_TXT, middle_left);
+  aText(g, "Menu", 82, 20, &fonts::FreeSansBold9pt7b, A_YEL, middle_left);
   const char *lab[8] = {"Prayer Times", "Select City", "Calculator", "Pomodoro", "Games", "Player", "Settings",
                         mute ? "Mute: ON" : "Mute: off"};
   for (int i = 0; i < 8; i++) {
     bool m = i == 7 && mute;
-    aButton(g, 8 + (i % 2) * 154, 46 + (i / 2) * 48, 150, 42, lab[i], m ? A_WARN : A_CARD, m ? A_BG : A_TXT);
+    aStripe(g, 8 + (i % 2) * 154, 46 + (i / 2) * 48, 150, 42, lab[i], m ? A_BG : i % 2 ? A_BLUE : A_YEL,
+            &fonts::FreeSans9pt7b, m ? A_WARN : A_CARD, m ? A_BG : A_TXT);
   }
 }
 
@@ -49,7 +59,7 @@ template <class G> void renderCalc(G &g, const Calc &c) {
   for (int i = 0; i < 20; i++) {
     char k = CALC_KEYS[i], one[2] = {k, 0};
     const char *s = k == 'D' ? "DEL" : k == 'N' ? "+/-" : k == '*' ? "x" : one;
-    uint16_t col = k == '=' ? A_YEL : (i % 4 == 3) ? A_ACC : i < 3 ? 0x4A49 : A_CARD;
+    uint16_t col = k == '=' ? A_YEL : (i % 4 == 3) ? A_ACC : i < 3 ? 0x3A51 : A_CARD;
     aButton(g, 4 + (i % 4) * 79, 64 + (i / 4) * 35, 75, 33, s, col, k == '=' ? A_BG : A_TXT, &fonts::FreeSansBold12pt7b);
   }
 }
@@ -120,9 +130,9 @@ template <class G> void renderSudoku(G &g, const Sudoku &s, int sel) {
   int selVal = sel >= 0 ? s.cell[sel] : 0;
   for (int i = 0; i < 81; i++) {
     int x = SDK_X + (i % 9) * SDK_C, y = SDK_Y + (i / 9) * SDK_C;
-    uint16_t bg = i == sel ? A_ACC : (selVal && s.cell[i] == selVal) ? 0x3A0E : s.given[i] ? 0x2945 : A_BG;
+    uint16_t bg = i == sel ? A_ACC : (selVal && s.cell[i] == selVal) ? 0x3A0E : s.given[i] ? 0x220D : A_BG;
     g.fillRect(x, y, SDK_C, SDK_C, bg);
-    g.drawRect(x, y, SDK_C + 1, SDK_C + 1, 0x4A49);
+    g.drawRect(x, y, SDK_C + 1, SDK_C + 1, 0x4A72);
     if (s.cell[i]) {
       char d[2] = {(char)('0' + s.cell[i]), 0};
       uint16_t col = sdkConflict(s, i) ? 0xF800 : s.given[i] ? A_TXT : A_BLUE;
@@ -145,7 +155,7 @@ template <class G> void renderSudoku(G &g, const Sudoku &s, int sel) {
 
 template <class G> void renderSudokuMenu(G &g, const Sudoku &s) {
   aButton(g, 4, 4, 68, 32, "Home");
-  aText(g, "Sudoku", 82, 20, &fonts::FreeSansBold9pt7b, A_TXT, middle_left);
+  aText(g, "Sudoku", 82, 20, &fonts::FreeSansBold9pt7b, A_YEL, middle_left);
   for (int i = 0; i < 3; i++) {
     char b[24]; snprintf(b, sizeof b, "New: %s", SDK_LEVEL[i]);
     aButton(g, 40, 48 + i * 46, 240, 40, b);

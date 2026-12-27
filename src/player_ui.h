@@ -80,7 +80,7 @@ template <class G> void renderPlayer(G &g, const PlayerView &p) {
 // names = judul untuk halaman ini (maksimal LIB_ROWS)
 template <class G> void renderLibrary(G &g, const char *const *names, int shown, int current, int page, int pages, int sleepMin) {
   aButton(g, 4, 4, 68, 32, "Back");
-  aText(g, "Library", 82, 20, &fonts::FreeSansBold9pt7b, A_TXT, middle_left);
+  aText(g, "Library", 82, 20, &fonts::FreeSansBold9pt7b, A_YEL, middle_left);
   char b[24];
   if (sleepMin) snprintf(b, sizeof b, "Sleep: %d min", sleepMin); else snprintf(b, sizeof b, "Sleep: off");
   aButton(g, 188, 4, 128, 32, b);

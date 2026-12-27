@@ -13,6 +13,11 @@ struct NetData {
   volatile bool hasWx = false, fresh = false, synced = false, busy = false, failed = false;
   int temp = 0, code = 0, rain = 0;
   uint32_t wxAt = 0;
+  // prediksi per jam
+  volatile int hN = 0;
+  uint32_t hAt[25];
+  int8_t hTemp[25];
+  uint8_t hCode[25], hRain[25];
 };
 static NetData net;
 static String netSsid, netPass;
@@ -57,11 +62,21 @@ static void netTask(void *) {
     String body;
     JsonDocument doc;
     String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(netLat, 4) + "&longitude=" + String(netLon, 4) +
-                 "&current=temperature_2m,weather_code&hourly=precipitation_probability&forecast_hours=1";
+                 "&current=temperature_2m,weather_code&hourly=temperature_2m,weather_code,precipitation_probability"
+                 "&forecast_hours=25&timeformat=unixtime";
     if (httpGet(url, body) && !deserializeJson(doc, body) && doc["current"]["temperature_2m"].is<float>()) {
       net.temp = lroundf(doc["current"]["temperature_2m"].as<float>());
       net.code = doc["current"]["weather_code"] | 0;
       net.rain = doc["hourly"]["precipitation_probability"][0] | 0;
+      JsonObject h = doc["hourly"];
+      int n = 0;
+      for (; n < 25 && h["time"][n].is<uint32_t>(); n++) {
+        net.hAt[n] = h["time"][n].as<uint32_t>();
+        net.hTemp[n] = lroundf(h["temperature_2m"][n] | 0.0f);
+        net.hCode[n] = h["weather_code"][n] | 0;
+        net.hRain[n] = h["precipitation_probability"][n] | 0;
+      }
+      net.hN = n;
       net.wxAt = millis(); net.hasWx = true; ok = true;
     }
   }
