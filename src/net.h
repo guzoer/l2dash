@@ -6,6 +6,8 @@
 #include <esp_http_client.h>
 #include <esp_crt_bundle.h>
 #include <time.h>
+#include <esp_sntp.h>
+#include <esp_timer.h>
 
 struct NetData {
   volatile bool hasWx = false, fresh = false, synced = false, busy = false, failed = false;
@@ -15,6 +17,13 @@ struct NetData {
 static NetData net;
 static String netSsid, netPass;
 static double netLat, netLon;
+// Diisi callback SNTP, jadi jawaban yang terlambat tetap tercatat
+static volatile uint32_t ntpCount = 0;
+static int64_t ntpTimeUs, ntpAtUs;
+static void ntpArrived(struct timeval *tv) {
+  ntpTimeUs = tv->tv_sec * 1000000LL + tv->tv_usec; ntpAtUs = esp_timer_get_time();
+  ntpCount = ntpCount + 1; net.synced = true;
+}
 
 static bool httpGet(const String &url, String &body) {
   esp_http_client_config_t c = {};
@@ -41,9 +50,10 @@ static void netTask(void *) {
   for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(500);
   bool ok = false;
   if (WiFi.status() == WL_CONNECTED) {
+    uint32_t before = ntpCount;
+    sntp_set_time_sync_notification_cb(ntpArrived);
     configTime(0, 0, "id.pool.ntp.org", "pool.ntp.org");
-    for (int i = 0; i < 20 && time(nullptr) < 1750000000; i++) delay(500);
-    if (time(nullptr) > 1750000000) net.synced = true;
+    for (int i = 0; i < 30 && ntpCount == before; i++) delay(500);
     String body;
     JsonDocument doc;
     String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(netLat, 4) + "&longitude=" + String(netLon, 4) +

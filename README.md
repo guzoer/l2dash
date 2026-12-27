@@ -34,6 +34,13 @@ Kode catur di src/chess berasal dari [CrossPlay](https://github.com/ma-r-s/cross
 src/chess/LICENSE-CrossPlay.txt); ChessEngine diubah untuk L2 Dash. Gambar buah catur "celtic" oleh
 [Maurizio Monge](https://github.com/maurimo/chess-art) (MIT).
 
+v0.8-test: uji deep sleep. Tahan USER/BOOT 2 detik untuk tidur, tekan untuk bangun.
+Tidur lagi otomatis 10 detik bila tidak disentuh. Jam dari internet yang terlambat kini tetap dipakai.
+v0.11: deep sleep digabung ke versi utama dan bangun sendiri 2 menit sebelum waktu salat yang berbunyi, lalu tidur lagi.
+Settings > Test wake: uji bangun 3 menit.
+v0.8-test3: hemat daya saat tidur (LoRa tidur, semua keluaran expander dan jalur GPS dimatikan),
+layar uji menampilkan tegangan baterai.
+
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 
     NamaWiFiRumah

@@ -8,6 +8,7 @@
 #include "player.h"
 #include "games_ui.h"
 #include "chess_ui.h"
+#include "sleeptest.h"
 #include "net.h"
 #include <Preferences.h>
 #include <sys/time.h>
@@ -29,11 +30,13 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS, SLEEPINFO };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
 static uint32_t lastTouch = 0, lastDraw = 0;
+static bool nightWake = false;   // dibangunkan timer: tidur lagi setelah azan
+static bool peek = false;   // baru bangun dan belum disentuh: tidur lagi otomatis
 static uint8_t offIdx = 1;   // layar mati setelah: 1 menit, 5 menit, atau tidak pernah
 static const uint32_t OFF_MS[3] = {60000, 300000, 0};
 static const char *OFF_NAME[3] = {"1 min", "5 min", "Never"};
@@ -237,7 +240,7 @@ static void drawSettings() {
   button(4, 42, 312, 34, String("Fajr angle: -") + cfg.fajr + (cfg.fajr == 20 ? " (Kemenag)" : " (Muhammadiyah)"));
   button(4, 80, 154, 34, "Bright -"); button(162, 80, 154, 34, String("Bright + ") + cfg.bright * 100 / 255 + "%");
   button(4, 118, 154, 34, "Volume -");  button(162, 118, 154, 34, String("Volume + ") + cfg.volume + "%");
-  button(4, 156, 154, 34, "Test beep");  button(162, 156, 154, 34, "Test adhan");
+  button(4, 156, 102, 34, "Beep");  button(109, 156, 102, 34, "Adhan");  button(214, 156, 102, 34, "Test wake");
   button(4, 194, 154, 34, "Set clock"); button(162, 194, 154, 34, String("Screen off: ") + OFF_NAME[offIdx]);
 }
 
@@ -255,9 +258,10 @@ static void drawClockSet() {
   button(80, 200, 160, 36, "Save", C_ACC);
 }
 
+static bool alertTest = false;
 static void drawAlert() {
   text("Time for", 160, 40, &fonts::FreeSans12pt7b, C_DIM, middle_center);
-  text(PNAME[alertIdx], 160, 90, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
+  text(alertTest ? "Test" : PNAME[alertIdx], 160, 90, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
   text(cityName(), 160, 130, &fonts::FreeSans9pt7b, C_DIM, middle_center);
   button(60, 170, 200, 50, "Stop", C_ACC);
 }
@@ -322,6 +326,36 @@ static void mineLoop() {
   if (millis() - mineTick >= 1000) { mineTick += 1000; mines.sec++; dirty = true; }
 }
 
+static uint32_t peekSince = 0;
+
+static void drawSleepInfo() {
+  header("Deep sleep");
+  struct tm t = localNow(); char b[64];
+  snprintf(b, sizeof b, "%02d:%02d", t.tm_hour, t.tm_min);
+  text(timeValid ? b : "--:--", 160, 66, &fonts::FreeSansBold24pt7b, C_TXT, middle_center);
+  const SleepRec &r = sleepLog[0];
+  snprintf(b, sizeof b, "Slept %luh %lum   Batt %d%% > %d%%", (unsigned long)(r.secs / 3600), (unsigned long)(r.secs / 60 % 60), pctOf(r.mv0), pctOf(r.mv1));
+  text(b, 160, 102, &fonts::FreeSans9pt7b, C_TXT, middle_center);
+  snprintf(b, sizeof b, "%.2f V > %.2f V    LoRa sleep: %s", r.mv0 / 1000.0f, r.mv1 / 1000.0f, r.lora ? "yes" : "NO");
+  text(b, 160, 121, &fonts::DejaVu12, C_DIM, middle_center);
+  if (r.measured) snprintf(b, sizeof b, "Clock was %.1f s %s", fabsf(r.err), r.err >= 0 ? "slow" : "fast");
+  else snprintf(b, sizeof b, netSsid.length() ? "Measuring via WiFi..." : "No wifi.txt: not measured");
+  text(b, 160, 140, &fonts::FreeSansBold9pt7b, C_WARN, middle_center);
+  // info diagnosis: penyebab reset dan penyebab bangun
+  snprintf(b, sizeof b, "rst %d / wake %d", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
+  text(b, 312, 20, &fonts::DejaVu12, C_DIM, middle_right);
+  if (peek) text("Touch to stay awake", 312, 160, &fonts::DejaVu12, C_WARN, middle_right);
+  text("Previous:", 8, 160, &fonts::FreeSans9pt7b, C_DIM);
+  for (int i = 1; i < SLEEP_LOG; i++) {   // tiga catatan sebelumnya
+    const SleepRec &p = sleepLog[i];
+    if (!p.secs) continue;
+    char e[24] = "not measured";
+    if (p.measured) snprintf(e, sizeof e, "%.1f s %s", fabsf(p.err), p.err >= 0 ? "slow" : "fast");
+    snprintf(b, sizeof b, "%luh %lum:  %s,  %.2f > %.2fV", (unsigned long)(p.secs / 3600), (unsigned long)(p.secs / 60 % 60), e, p.mv0 / 1000.0f, p.mv1 / 1000.0f);
+    text(b, 8, 160 + i * 22, &fonts::FreeSans9pt7b, C_DIM);
+  }
+}
+
 static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
@@ -337,6 +371,7 @@ static void draw() {
     case FOUR: renderFour(g, four, fourDuo ? duo4Tally : fourTally, fourDuo); break;
     case TOE: renderToe(g, toe, toeDuo ? duoTally : toeTally, toeDuo); break;
     case CHESS: renderChess(g, chs, chessLevel == 3 ? chessDuo : chessTally, chessLevel, chessLevel == 3); break;
+    case SLEEPINFO: drawSleepInfo(); break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -353,6 +388,7 @@ static void draw() {
 }
 
 // ---------- Sentuhan ----------
+static void startSleep(bool test);
 static void go(Screen s) { scr = s; page = 0; dirty = true; }
 static bool in(int x, int y, int bx, int by, int bw, int bh) { return x >= bx && x < bx + bw && y >= by && y < by + bh; }
 static void openClock() {
@@ -560,7 +596,11 @@ static void tap(int x, int y) {
       if (in(x, y, 4, 42, 312, 34)) cfg.fajr = cfg.fajr == 20 ? 18 : 20;
       else if (y >= 80 && y < 114) { cfg.bright = constrain(cfg.bright + (x < 160 ? -30 : 30), 30, 240); lcd.backlight().setBrightness(cfg.bright); }
       else if (y >= 118 && y < 152) { cfg.volume = constrain(cfg.volume + (x < 160 ? -10 : 10), 0, 100); codec.setVolume(cfg.volume); }
-      else if (y >= 156 && y < 190) { if (x < 160) startBeep(); else if (!startMp3("/azan.mp3")) startBeep(); }
+      else if (y >= 156 && y < 190) {
+        if (x < 108) startBeep();
+        else if (x < 212) { if (!startMp3("/azan.mp3")) startBeep(); }
+        else startSleep(true);
+      }
       else if (y >= 194 && y < 228) {
         if (x < 160) { openClock(); break; }
         offIdx = (offIdx + 1) % 3; prefs.putUChar("off", offIdx);
@@ -629,6 +669,8 @@ static void buttonLoop() {
   bool wp = w && !wakeDown && millis() - lastPress > 250, bp = b && !bootDown;
   wakeDown = w; bootDown = b;
   if (!wp && !bp) return;
+  if (wp) peek = false;
+  if (scr != ALERT) nightWake = false;   // tombol saat menunggu: tetap menyala
   lastPress = millis();
   bool alerting = scr == ALERT;
   audioStop();
@@ -656,6 +698,97 @@ static void pomoLoop() {
   if (scr != ALERT) { go(POMO); if (!cfg.mute) startBeep(); }
 }
 
+static void notice(const char *a, const char *b) {
+  wake();
+  g.fillScreen(C_BG);
+  text(a, 160, 100, &fonts::FreeSansBold12pt7b, C_WARN, middle_center);
+  text(b, 160, 140, &fonts::FreeSans9pt7b, C_TXT, middle_center);
+  g.pushSprite(0, 0);
+  delay(3000);
+  lastTouch = millis(); dirty = true;
+}
+
+#define WAKE_LEAD 120        // bangun 2 menit sebelum waktu salat
+#define TEST_WAKE 180        // uji bangun: 3 menit
+static uint32_t firedAt = 0, nightSince = 0;
+
+// Waktu salat berikutnya yang berbunyi: detik dari sekarang (0 = tidak ada)
+static uint32_t nextAlarm(int &idx, int &minute) {
+  if (!timeValid || cfg.mute) return 0;
+  struct tm t = localNow();
+  long now = t.tm_hour * 3600L + t.tm_min * 60 + t.tm_sec;
+  for (int day = 0; day < 2; day++) {
+    time_t at = time(nullptr) + curTz() * 3600 + day * 86400;
+    struct tm d; gmtime_r(&at, &d);
+    int p[NPRAY]; todayTimes(d, p);
+    for (int i = 0; i < NPRAY; i++) {
+      long s = day * 86400L + p[i] * 60L - now;
+      if (cfg.mode[i] && s > 5) { idx = i; minute = p[i]; return s; }
+    }
+  }
+  return 0;
+}
+
+static void goSleep(bool test = false) {
+  int i, m;
+  uint32_t s = nextAlarm(i, m), timer = 0;
+  if (s) timer = s > WAKE_LEAD + 5 ? s - WAKE_LEAD : 5;
+  if (test) timer = TEST_WAKE;
+  audioStop(); codec.end();
+  sleepMark(prefs, loraSleep(), timer, test);
+  Serial1.end(); pinMode(17, INPUT);   // TX jangan menyuplai GPS yang sudah mati
+  prefs.end(); SD_MMC.end();
+  sleepNow(timer);
+}
+
+// Dipanggil pemakai: beri tahu kapan akan bangun, lalu tidur
+static void startSleep(bool test) {
+  if (pomoRunning) { notice("Pomodoro running", "Pause it before sleeping"); return; }
+  if (!timeValid) { notice("Clock not set", "Set the clock first"); return; }
+  int i, m;
+  char b[48];
+  if (test) notice("Wake test", "Wakes in 3 minutes and sounds");
+  else if (nextAlarm(i, m)) {
+    snprintf(b, sizeof b, "Wakes for %s at %02d:%02d", PNAME[i], m / 60, m % 60);
+    notice("Deep sleep", b);
+  } else notice("Deep sleep", "No adhan: muted or all off");
+  goSleep(test);
+}
+
+// Setelah dibangunkan timer: tunggu azan selesai, lalu tidur lagi
+static void nightLoop() {
+  if (!nightWake) return;
+  if (!firedAt) {
+    if (millis() - nightSince > 300000) goSleep();   // azan tidak jadi berbunyi
+    return;
+  }
+  if (!playing && millis() - firedAt > (scr == ALERT ? 60000u : 15000u)) goSleep();
+}
+
+// Setelah bangun, tidur lagi dalam 10 detik bila tidak disentuh.
+// Bila WiFi masih mengukur selisih jam, ditunggu paling lama 25 detik.
+static void peekLoop() {
+  if (!peek) return;
+  if (scr != SLEEPINFO) { peek = false; return; }
+  uint32_t t = millis() - peekSince;
+  bool measuring = netSsid.length() && !sleepLog[0].measured;
+  if (t < 10000 || (measuring && t < 25000)) return;
+  goSleep();
+}
+
+// Tahan USER/BOOT 2 detik untuk deep sleep
+static void sleepHoldLoop() {
+  static bool armed = false;   // tombol harus pernah dilepas sejak menyala
+  static uint32_t since = 0;
+  if (digitalRead(0)) { armed = true; since = 0; return; }
+  if (!armed) return;
+  if (!since) since = millis() | 1;
+  if (millis() - since < 2000) return;
+  since = 0; armed = false;
+  nightWake = false;
+  startSleep(false);
+}
+
 static void alertLoop() {
   static int lastKey = -1;
   if (!timeValid) return;
@@ -665,6 +798,8 @@ static void alertLoop() {
     int key = t.tm_yday * 1440 + now;
     if (p[i] != now || key == lastKey) continue;
     lastKey = key;
+    if (nightWake) firedAt = millis() | 1;
+    alertTest = false;
     if (cfg.mute || cfg.mode[i] == 0) return;
     alertIdx = i; wake(); go(ALERT);
     bool ok = false;
@@ -675,6 +810,7 @@ static void alertLoop() {
 }
 
 void setup() {
+  sleepBoot();
   Serial.begin(115200);
   pinMode(0, INPUT_PULLUP);
   powerUp();
@@ -709,7 +845,19 @@ void setup() {
   if (prefs.getBytesLength("duo3") == sizeof(Tally)) prefs.getBytes("duo3", &duoTally, sizeof(Tally));
   if (prefs.getBytesLength("tally4") == sizeof(Tally)) prefs.getBytes("tally4", &fourTally, sizeof(Tally));
   if (prefs.getBytesLength("tally3") == sizeof(Tally)) prefs.getBytes("tally3", &toeTally, sizeof(Tally));
-  lastTouch = millis();
+  sleepLoadLog(prefs);
+  sleepCheck(prefs);
+  if (fromSleep) {
+    sleepAddRecord(prefs); scr = SLEEPINFO;
+    if (wokeByTimer()) {
+      nightWake = true; nightSince = millis();
+      if (mark.test) {   // uji bangun: langsung bunyikan
+        alertTest = true; scr = ALERT; firedAt = millis() | 1;
+        if (!startMp3("/azan.mp3")) startBeep();
+      }
+    } else peek = true;
+  }
+  lastTouch = millis(); peekSince = millis();
 }
 
 void loop() {
@@ -725,13 +873,23 @@ void loop() {
     lastPoll = millis();
     int x, y;
     bool t = readTouch(x, y);
+    if (t && !down && scr != ALERT) nightWake = false;   // dipakai: tetap menyala
     if (t && !down && !asleep) { lastTouch = millis(); tap(x, y); }   // layar mati: sentuhan diabaikan
-    if (t) lastTouch = millis();
+    if (t) { lastTouch = millis(); peek = false; }
     if (!t || scr != POMOSET) sliding = false;
     else if (sliding && pomoFromX(x) != pomoEdit) { pomoEdit = pomoFromX(x); dirty = true; }   // geser slider
     down = t;
     buttonLoop();
     pomoLoop();
+    sleepHoldLoop();
+    peekLoop();
+    nightLoop();
+  }
+  static uint32_t seenNtp = 0;
+  if (ntpCount != seenNtp) {
+    seenNtp = ntpCount;
+    sleepMeasured(prefs, ntpTimeUs, ntpAtUs);
+    timeValid = true; dirty = true;
   }
   if (millis() - lastSec > 500) {
     lastSec = millis();
