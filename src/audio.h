@@ -14,6 +14,7 @@ static AudioGeneratorMP3 *mp3 = nullptr;
 static AudioFileSourceFS *src = nullptr;
 static int beepLeft = 0, beepSample = 0;
 static bool playing = false;
+static void (*audioHook)() = nullptr;   // menjeda musik sebelum alarm/azan
 
 inline void audioBegin(int volume) {
   audioPins.addI2C(PinFunction::CODEC, Wire);
@@ -25,7 +26,7 @@ inline void audioBegin(int volume) {
   cfg.i2s.rate = RATE_44K;
   codec.begin(cfg);
   codec.setVolume(volume);
-  out = new AudioOutputI2S(0, AudioOutputI2S::EXTERNAL_I2S);
+  out = new AudioOutputI2S(0, AudioOutputI2S::EXTERNAL_I2S, 32);   // buffer besar agar musik tidak putus
   out->SetPinout(11, 12, 16, 10);
 }
 
@@ -41,6 +42,7 @@ inline void audioStop() {
 inline void ampOn() { exWrite(EX_PA, 1); delay(250); }
 
 inline void startBeep() {
+  if (audioHook) audioHook();
   audioStop(); ampOn();
   out->SetRate(44100); out->SetChannels(2); out->SetBitsPerSample(16); out->begin();
   beepSample = 0; beepLeft = 44100 * 3; playing = true;
@@ -49,6 +51,7 @@ inline void startBeep() {
 inline bool startMp3(const char *path) {
   audioStop();
   if (!SD_MMC.exists(path)) return false;
+  if (audioHook) audioHook();
   src = new AudioFileSourceFS(SD_MMC, path);
   mp3 = new AudioGeneratorMP3();
   ampOn(); playing = true;

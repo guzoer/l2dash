@@ -25,6 +25,8 @@ v0.5: layar mati hanya bisa dinyalakan lewat tombol wake atau boot.
 v0.6: tambah Calculator, Pomodoro (15/25 menit atau custom 1-90 lewat slider, istirahat 5 menit), dan Sudoku
 (Easy/Medium/Hard menurut jumlah angka awal; permainan tersimpan).
 v0.7: angka hasil Calculator lebih besar.
+v0.8: tambah Player (MP3 di folder /music): Library, seek, volume, spektrum, sleep timer.
+Musik tetap jalan saat layar mati dan dijeda saat azan atau alarm berbunyi.
 
 Contoh wifi.txt (dua baris, tanpa tanda kutip):
 

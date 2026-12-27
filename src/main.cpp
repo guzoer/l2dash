@@ -5,6 +5,7 @@
 #include "prayer.h"
 #include "home.h"
 #include "apps.h"
+#include "player.h"
 #include "net.h"
 #include <Preferences.h>
 #include <sys/time.h>
@@ -26,7 +27,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -48,6 +49,7 @@ static uint32_t pomoLeft = 25 * 60000UL, pomoTick = 0;
 static uint32_t pomoTotal() { return (pomoBreak ? 5 : pomoFocus) * 60000UL; }
 static void pomoReset() { pomoRunning = false; pomoLeft = pomoTotal(); }
 
+static int libPage = 0;
 static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 
 static double curLat() { return cfg.city >= 0 ? CITIES[cfg.city].lat : cfg.city == -2 ? cfg.gpsLat : -6.1754; }
@@ -245,6 +247,28 @@ static void drawPomo() {
   renderPomo(g, {pomoSec(), (int)(pomoTotal() / 1000), pomoRunning, pomoBreak, pomoFocus, pomoDone, pomoCustom});
 }
 
+static void drawPlayer() {
+  String t = player.title(player.cur);
+  renderPlayer(g, {t.c_str(), player.cur, (int)player.files.size(), player.seconds(), player.info.sec, player.info.kbps,
+                   player.info.hz, cfg.volume, player.info.stereo, player.info.vbr, player.playing, player.bars, player.peaks});
+}
+static int libPages() { return max(1, ((int)player.files.size() + LIB_ROWS - 1) / LIB_ROWS); }
+static void drawLibrary() {
+  String t[LIB_ROWS]; const char *names[LIB_ROWS];
+  int first = libPage * LIB_ROWS, shown = min(LIB_ROWS, (int)player.files.size() - first);
+  for (int i = 0; i < shown; i++) { t[i] = player.title(first + i); names[i] = t[i].c_str(); }
+  renderLibrary(g, names, max(shown, 0), player.cur - first, libPage, libPages(), player.sleepMin);
+}
+// Hanya area grafik yang dikirim ke layar, supaya suara tidak tersendat
+static void spectrumLoop() {
+  static uint32_t last = 0;
+  if (scr != PLAYER || asleep || dirty || !player.playing || millis() - last < 80) return;
+  last = millis();
+  player.updateBars();
+  renderSpectrum(g, player.bars, player.peaks);
+  lcd.setClipRect(0, SPEC_Y, 272, SPEC_H); g.pushSprite(0, 0); lcd.clearClipRect();
+}
+
 static void draw() {
   g.fillScreen(C_BG);
   switch (scr) {
@@ -253,6 +277,8 @@ static void draw() {
     case CALC: renderCalc(g, calc); break;
     case POMO: drawPomo(); break;
     case POMOSET: renderPomoSet(g, pomoEdit); break;
+    case PLAYER: drawPlayer(); break;
+    case LIBRARY: drawLibrary(); break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -284,6 +310,7 @@ static void tap(int x, int y) {
   if (scr == ALERT) { if (in(x, y, 60, 170, 200, 50)) { audioStop(); go(HOME); } return; }
   if (scr == POMOSET && in(x, y, 0, 0, 76, 40)) { go(POMO); return; }
   bool calcScr = scr == CALC;   // tombol Home kalkulator lebih sempit dan tinggi
+  if (scr == LIBRARY && in(x, y, 0, 0, 76, 40)) { go(PLAYER); return; }
   if (scr != HOME && scr != SUDOKU && in(x, y, 0, 0, calcScr ? 60 : 76, calcScr ? 62 : 40)) { audioStop(); go(HOME); return; }
   switch (scr) {
     case HOME:
@@ -295,14 +322,41 @@ static void tap(int x, int y) {
     case MENU: {
       if (y < 46 || y >= 238) break;
       int i = (y - 46) / 48 * 2 + (x >= 160);
-      if (i >= 6) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
+      if (i >= 7) { cfg.mute = !cfg.mute; if (cfg.mute) audioStop(); save(); }
       else if (i == 0) go(PRAYER);
       else if (i == 1) go(PROV);
       else if (i == 2) go(CALC);
       else if (i == 3) go(POMO);
       else if (i == 4) go(sdk.ready && !sdkSolved(sdk) ? SUDOKU : SDKMENU);
+      else if (i == 5) { player.scan(prefs); go(PLAYER); }
       else go(SETTINGS);
     } break;
+    case PLAYER:
+      if (y < 40) { if (x >= 232) { player.scan(prefs); libPage = player.cur / LIB_ROWS; go(LIBRARY); } }
+      else if (x >= 272 && y >= 52 && y < 160 && (y < 96 || y >= 114)) {
+        cfg.volume = constrain(cfg.volume + (y < 96 ? 10 : -10), 0, 100); codec.setVolume(cfg.volume); save();
+      }
+      else if (y >= 166 && y < 192 && x >= 40 && x < 280) player.seek((long)constrain(x - 48, 0, 224) * player.info.sec / 224);
+      else if (y >= 194) {
+        int k = constrain((x - 2) / 53, 0, 5);
+        if (k == 0) player.select(player.cur - 1, player.playing);
+        else if (k == 1) player.seek(player.seconds() - 10);
+        else if (k == 2) player.toggle();
+        else if (k == 3) player.seek(player.seconds() + 10);
+        else if (k == 4) player.select(player.cur + 1, player.playing);
+        else player.stop();
+      }
+      break;
+    case LIBRARY:
+      if (y < 40) { if (x >= 180) player.nextSleep(); }
+      else if (y >= 200) {
+        if (x < 110) libPage = (libPage + libPages() - 1) % libPages();
+        else if (x >= 210) libPage = (libPage + 1) % libPages();
+      } else if (y >= 42 && y < 42 + LIB_ROWS * 31) {
+        int i = libPage * LIB_ROWS + (y - 42) / 31;
+        if (i < (int)player.files.size()) { player.select(i, true); go(PLAYER); }
+      }
+      break;
     case CALC:
       if (y >= 64 && y < 239) calc.key(CALC_KEYS[min((y - 64) / 35, 4) * 4 + constrain((x - 4) / 79, 0, 3)]);
       break;
@@ -507,6 +561,7 @@ void setup() {
   Serial1.begin(9600, SERIAL_8N1, 18, 17);
   timeValid = time(nullptr) > 1750000000;   // jam bertahan setelah restart lunak
   wifiBegin();
+  audioHook = playerPauseForAlarm;
   lastTouch = millis();
 }
 
@@ -514,6 +569,8 @@ void loop() {
   static bool down = false;
   static uint32_t lastPoll = 0, lastSec = 0;
   audioLoop();
+  if (player.loop() && (scr == PLAYER || scr == LIBRARY)) dirty = true;
+  spectrumLoop();
   gpsLoop();
   if (millis() - lastPoll > 30) {
     lastPoll = millis();
@@ -530,9 +587,11 @@ void loop() {
   if (millis() - lastSec > 500) {
     lastSec = millis();
     wifiLoop();
+    static int shownSec = -1;
+    if (scr == PLAYER && player.playing && player.seconds() != shownSec) { shownSec = player.seconds(); dirty = true; }
     alertLoop();
     if (!asleep && OFF_MS[offIdx] && millis() - lastTouch > OFF_MS[offIdx] && scr != ALERT) screenOff();
   }
   if (!asleep && (dirty || (scr == HOME && millis() - lastDraw > 10000))) draw();
-  delay(playing ? 0 : 5);
+  delay(playing ? 0 : player.playing ? 1 : 5);
 }
