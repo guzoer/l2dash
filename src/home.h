@@ -32,6 +32,14 @@ static inline const char *wxName(int c) {
   return "T-storms";
 }
 
+// Potong teks yang terlalu lebar untuk font yang sedang dipakai, diakhiri ".."
+template <class G> const char *fitText(G &g, const char *s, int maxW) {
+  static char b[64];
+  snprintf(b, sizeof b, "%s", s);
+  for (int n = strlen(b); n > 3 && g.textWidth(b) > maxW; n--) snprintf(b + n - 3, 3, "..");
+  return b;
+}
+
 template <class G> void wxIcon(G &g, int x, int y, int code) {
   if (code <= 2) {   // matahari
     g.fillCircle(x + (code ? 8 : 0), y - (code ? 8 : 0), code ? 9 : 14, H_YEL);
@@ -63,7 +71,8 @@ template <class G> void renderHome(G &g, const HomeData &d) {
   g.setTextSize(1.35f);
   put(d.timeValid ? d.clock : "--:--", 97, 70, &fonts::FreeSansBold24pt7b, 0xFFFF, middle_center);
   g.setTextSize(1);
-  put(d.city, 97, 108, &fonts::FreeSans9pt7b, H_SUB, middle_center);
+  g.setFont(&fonts::FreeSans9pt7b);
+  put(fitText(g, d.city, 178), 97, 108, &fonts::FreeSans9pt7b, H_SUB, middle_center);
 
   // cuaca
   g.fillRoundRect(188, 28, 124, 96, 10, H_CARD);

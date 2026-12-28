@@ -1,6 +1,6 @@
 # L2 Dash v0.1 (Wio Tracker L2 Pro)
 
-Isi: jam, jadwal sholat, pilih kota, mute. Belum diuji di perangkat asli.
+Isi: jam, jadwal sholat, pilih kota, mute.
 
 Pasang: salin l2dash-v0.1.factory.bin ke SD card, lalu install dari Launcher.
 
@@ -39,6 +39,7 @@ Tidur lagi otomatis 10 detik bila tidak disentuh. Jam dari internet yang terlamb
 v0.11: deep sleep digabung ke versi utama dan bangun sendiri 2 menit sebelum waktu salat yang berbunyi, lalu tidur lagi.
 Settings > Test wake: uji bangun 3 menit.
 v0.12: ketuk kotak cuaca untuk prediksi 24 jam; semua layar memakai tema biru.
+v0.13: saat memakai GPS, yang ditampilkan nama kota/kabupaten Indonesia terdekat.
 v0.8-test3: hemat daya saat tidur (LoRa tidur, semua keluaran expander dan jalur GPS dimatikan),
 layar uji menampilkan tegangan baterai.
 

@@ -17,7 +17,10 @@ template <class G> void renderHours(G &g, const HourView &v) {
   static const char *DAY[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
   aButton(g, 4, 4, 68, 32, "Back");
   aText(g, "Next 24 hours", 82, 20, &fonts::FreeSansBold9pt7b, H_YEL, middle_left);
-  aText(g, v.city, 314, 20, &fonts::DejaVu12, H_SUB, middle_right);
+  const char *city = v.city;   // ruang sempit: tanpa awalan
+  if (!strncmp(city, "Kota ", 5) || !strncmp(city, "Kab. ", 5)) city += 5;
+  g.setFont(&fonts::DejaVu12);
+  aText(g, fitText(g, city, 96), 314, 20, &fonts::DejaVu12, H_SUB, middle_right);
   if (!v.n) aText(g, v.note, 160, 120, &fonts::FreeSans9pt7b, H_SUB);
   for (int i = 0; i < WX_COLS && v.page * WX_COLS + i < v.n; i++) {
     int k = v.page * WX_COLS + i, x = 5 + i * 52, cx = x + 24;

@@ -9,6 +9,7 @@
 #include "games_ui.h"
 #include "chess_ui.h"
 #include "weather_ui.h"
+#include "nearest.h"
 #include "sleeptest.h"
 #include "net.h"
 #include <Preferences.h>
@@ -79,7 +80,16 @@ static void save() { prefs.putBytes("cfg", &cfg, sizeof(cfg)); }
 static double curLat() { return cfg.city >= 0 ? CITIES[cfg.city].lat : cfg.city == -2 ? cfg.gpsLat : -6.1754; }
 static double curLon() { return cfg.city >= 0 ? CITIES[cfg.city].lon : cfg.city == -2 ? cfg.gpsLon : 106.8272; }
 static int curTz() { return cfg.city >= 0 ? CITIES[cfg.city].tz : cfg.city == -2 ? cfg.gpsTz : 7; }
-static String cityName() { return cfg.city >= 0 ? CITIES[cfg.city].name : cfg.city == -2 ? "GPS location" : "Jakarta"; }
+// Koordinat masih bawaan = GPS belum pernah mendapat posisi
+static bool gpsHasFix() { return cfg.gpsLat != Settings().gpsLat || cfg.gpsLon != Settings().gpsLon; }
+// Awalan "Kota " tidak ditampilkan; "Kab. " tetap, agar beda dengan kota yang senama
+static const char *shortName(const char *n) { return strncmp(n, "Kota ", 5) ? n : n + 5; }
+static String cityName() {
+  if (cfg.city >= 0) return shortName(CITIES[cfg.city].name);
+  if (cfg.city != -2) return "Jakarta";
+  int i = gpsHasFix() ? nearestCity(cfg.gpsLat, cfg.gpsLon) : -1;
+  return i >= 0 ? shortName(CITIES[i].name) : "GPS location";
+}
 static const char *tzName() { int t = curTz(); return t == 7 ? "WIB" : t == 8 ? "WITA" : t == 9 ? "WIT" : ""; }
 
 // Jam sistem disimpan sebagai UTC
@@ -105,6 +115,7 @@ static void todayTimes(const struct tm &t, int out[NPRAY]) {
 }
 
 // ---------- GPS (NMEA RMC) ----------
+static void cityChanged();
 static String nmea;
 static void gpsLine(const String &s) {
   if (s.length() < 20 || s.substring(3, 6) != "RMC") return;
@@ -129,11 +140,11 @@ static void gpsLine(const String &s) {
   }
   auto coord = [](const String &v) { double x = v.toDouble(); int d = (int)(x / 100); return d + (x - d * 100) / 60; };
   float la = coord(f[3]) * (f[4] == "S" ? -1 : 1), lo = coord(f[5]) * (f[6] == "W" ? -1 : 1);
-  if (cfg.city == -2 && (fabsf(la - cfg.gpsLat) > 0.05f || fabsf(lo - cfg.gpsLon) > 0.05f)) {
+  if (cfg.city == -2 && (!gpsHasFix() || fabsf(la - cfg.gpsLat) > 0.05f || fabsf(lo - cfg.gpsLon) > 0.05f)) {
     cfg.gpsLat = la; cfg.gpsLon = lo;
     cfg.gpsTz = lo < 114.6f ? 7 : lo < 125.9f ? 8 : 9;   // perkiraan untuk Indonesia
     if (lo < 95 || lo > 142) cfg.gpsTz = lroundf(lo / 15);
-    save(); dirty = true;
+    cityChanged(); dirty = true;   // posisi baru: ambil ulang cuaca
   }
 }
 static void gpsLoop() {
@@ -184,7 +195,8 @@ static void text(const String &s, int x, int y, const lgfx::IFont *f, uint16_t c
 static String hm(int m) { char b[6]; snprintf(b, sizeof b, "%02d:%02d", (m / 60) % 24, m % 60); return b; }
 static void header(const String &title) {
   button(4, 4, 68, 32, "Home");
-  text(title, 82, 20, &fonts::FreeSansBold9pt7b, H_YEL);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  text(fitText(g, title.c_str(), 234), 82, 20, &fonts::FreeSansBold9pt7b, H_YEL);
 }
 
 static void drawHome() {
