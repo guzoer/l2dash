@@ -8,6 +8,8 @@
 #include <time.h>
 #include <esp_sntp.h>
 #include <esp_timer.h>
+#include "wifi_list.h"
+#include "wifi_ui.h"
 
 struct NetData {
   volatile bool hasWx = false, fresh = false, synced = false, busy = false, failed = false;
@@ -20,7 +22,10 @@ struct NetData {
   uint8_t hCode[25], hRain[25];
 };
 static NetData net;
-static String netSsid, netPass;
+static WifiList wifiSaved;             // diisi dari layar WiFi, disimpan di NVS
+static WifiNet wifiFile = {"", ""};    // dari wifi.txt
+static char netUsed[33] = "";          // jaringan terakhir yang berhasil
+static bool haveNet() { return wifiSaved.n > 0 || wifiFile.ssid[0]; }
 static double netLat, netLon;
 // Diisi callback SNTP, jadi jawaban yang terlambat tetap tercatat
 static volatile uint32_t ntpCount = 0;
@@ -49,12 +54,69 @@ static bool httpGet(const String &url, String &body) {
   return ok;
 }
 
+// Salinan untuk netTask, agar aman bila daftar diubah saat menyambung
+static WifiNet netTry[WIFI_MAX + 1];
+static int netTries = 0;
+
+static bool wifiJoin(const WifiNet &w, int halfSecs) {
+  WiFi.disconnect();
+  WiFi.begin(w.ssid, w.pass[0] ? w.pass : nullptr);
+  for (int i = 0; i < halfSecs && WiFi.status() != WL_CONNECTED; i++) delay(500);
+  if (WiFi.status() != WL_CONNECTED) return false;
+  snprintf(netUsed, sizeof netUsed, "%s", w.ssid);
+  return true;
+}
+// Yang terlihat dicoba dulu (sinyal terkuat); sisanya mungkin tersembunyi
+static bool wifiConnectAny() {
+  if (netTries == 1) return wifiJoin(netTry[0], 40);
+  int rssi[WIFI_MAX + 1];
+  for (int i = 0; i < netTries; i++) rssi[i] = -1000;
+  int n = WiFi.scanNetworks();
+  for (int k = 0; k < n; k++)
+    for (int i = 0; i < netTries; i++)
+      if (WiFi.SSID(k) == netTry[i].ssid && WiFi.RSSI(k) > rssi[i]) rssi[i] = WiFi.RSSI(k);
+  WiFi.scanDelete();
+  bool done[WIFI_MAX + 1] = {};
+  for (int t = 0; t < netTries; t++) {
+    int best = -1;
+    for (int i = 0; i < netTries; i++) if (!done[i] && (best < 0 || rssi[i] > rssi[best])) best = i;
+    done[best] = true;
+    if (wifiJoin(netTry[best], rssi[best] > -1000 ? 30 : 16)) return true;
+  }
+  return false;
+}
+
+// ---------- Scan untuk layar WiFi ----------
+static ScanItem scanList[SCAN_MAX];
+static volatile int scanN = 0;
+static void scanTask(void *) {
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks(), count = 0;
+  for (int k = 0; k < n; k++) {
+    String s = WiFi.SSID(k);
+    if (!s.length() || s.length() > 32) continue;
+    int at = 0;
+    while (at < count && strcmp(scanList[at].ssid, s.c_str())) at++;
+    if (at < count || count >= SCAN_MAX) continue;   // hasil sudah urut sinyal
+    snprintf(scanList[count].ssid, 33, "%s", s.c_str());
+    scanList[count].rssi = WiFi.RSSI(k);
+    scanList[count++].open = WiFi.encryptionType(k) == WIFI_AUTH_OPEN;
+  }
+  WiFi.scanDelete(); WiFi.mode(WIFI_OFF);
+  scanN = count; net.fresh = true; net.busy = false;
+  vTaskDelete(nullptr);
+}
+static bool scanStart() {
+  if (net.busy) return false;
+  net.busy = true; scanN = 0;
+  if (xTaskCreate(scanTask, "scan", 6144, nullptr, 1, nullptr) != pdPASS) net.busy = false;
+  return true;
+}
+
 static void netTask(void *) {
   WiFi.mode(WIFI_STA);
-  WiFi.begin(netSsid.c_str(), netPass.c_str());
-  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(500);
   bool ok = false;
-  if (WiFi.status() == WL_CONNECTED) {
+  if (wifiConnectAny()) {
     uint32_t before = ntpCount;
     sntp_set_time_sync_notification_cb(ntpArrived);
     configTime(0, 0, "id.pool.ntp.org", "pool.ntp.org");
@@ -86,7 +148,10 @@ static void netTask(void *) {
 }
 
 static void netStart(double lat, double lon) {
-  if (net.busy || !netSsid.length()) return;
+  if (net.busy || !haveNet()) return;
+  netTries = 0;
+  for (int i = 0; i < wifiSaved.n; i++) netTry[netTries++] = wifiSaved.net[i];
+  if (wifiFile.ssid[0] && wifiSaved.find(wifiFile.ssid) < 0) netTry[netTries++] = wifiFile;
   net.busy = true; netLat = lat; netLon = lon;
   if (xTaskCreate(netTask, "net", 12288, nullptr, 1, nullptr) != pdPASS) net.busy = false;
 }

@@ -32,7 +32,7 @@ struct Settings {
   int8_t gpsTz = 7;
 } cfg;
 
-enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS, SLEEPINFO, WEATHER };
+enum Screen { HOME, MENU, PRAYER, PROV, CITY, SETTINGS, CLOCKSET, ALERT, CALC, POMO, SUDOKU, SDKMENU, POMOSET, PLAYER, LIBRARY, GAMES, MINES, FOUR, TOE, CHESS, SLEEPINFO, WEATHER, WIFI, WIFISCAN, WIFIKEY };
 static Screen scr = HOME;
 static int page = 0, selProv = 0, alertIdx = 0;
 static bool dirty = true, asleep = false, timeValid = false, sdOk = false;
@@ -158,16 +158,31 @@ static void gpsLoop() {
 // ---------- WiFi (opsional): /wifi.txt berisi SSID di baris 1, sandi di baris 2 ----------
 static uint32_t lastNet = 0;
 static bool netDue = true;
+static Keyboard kb;
+static bool kbName = false;          // sedang mengetik nama jaringan (bukan sandi)
+static char newSsid[33] = "";
+static bool scanWanted = false;
+static int wifiSure = -1;            // tombol Delete menunggu konfirmasi
+static void wifiSave() { prefs.putBytes("wifi", &wifiSaved, sizeof(wifiSaved)); }
+static void askScan() { scanWanted = true; scanN = 0; }
+static void askPassword(const char *ssid) {
+  snprintf(newSsid, sizeof newSsid, "%s", ssid);
+  kbName = false; kb.start(63);
+}
 static void wifiBegin() {
+  if (prefs.getBytesLength("wifi") == sizeof(wifiSaved)) prefs.getBytes("wifi", &wifiSaved, sizeof(wifiSaved));
   if (!sdOk) return;
   File f = SD_MMC.open("/wifi.txt");
   if (!f) return;
-  netSsid = f.readStringUntil('\n'); netPass = f.readStringUntil('\n');
-  f.close(); netSsid.trim(); netPass.trim();
+  String s = f.readStringUntil('\n'), p = f.readStringUntil('\n');
+  f.close(); s.trim(); p.trim();
+  snprintf(wifiFile.ssid, sizeof wifiFile.ssid, "%s", s.c_str());
+  snprintf(wifiFile.pass, sizeof wifiFile.pass, "%s", p.c_str());
 }
 static void wifiLoop() {
   if (net.synced) { net.synced = false; timeValid = true; dirty = true; }
   if (net.fresh) { net.fresh = false; dirty = true; }
+  if (scanWanted) { if (scanStart()) scanWanted = false; return; }
   // tiap 30 menit; bila gagal coba lagi setelah 5 menit
   if (!net.busy && (netDue || millis() - lastNet > (net.failed ? 300000UL : 1800000UL))) {
     netDue = false; lastNet = millis(); netStart(curLat(), curLon());
@@ -221,7 +236,7 @@ static void drawHome() {
   if (timeValid && d.next < 0) d.next = 0;   // lewat Isya: Subuh besok
   d.hasWx = net.hasWx && millis() - net.wxAt < 3UL * 3600000UL;
   d.temp = net.temp; d.code = net.code; d.rain = net.rain;
-  d.wxNote = !netSsid.length() ? "add wifi.txt" : net.busy ? "loading..." : "failed";
+  d.wxNote = !haveNet() ? "set up WiFi" : net.busy ? "loading..." : "failed";
   renderHome(g, d);
 }
 
@@ -254,7 +269,7 @@ static void drawSettings() {
   button(4, 80, 154, 34, "Bright -"); button(162, 80, 154, 34, String("Bright + ") + cfg.bright * 100 / 255 + "%");
   button(4, 118, 154, 34, "Volume -");  button(162, 118, 154, 34, String("Volume + ") + cfg.volume + "%");
   button(4, 156, 102, 34, "Beep");  button(109, 156, 102, 34, "Adhan");  button(214, 156, 102, 34, "Test wake");
-  button(4, 194, 154, 34, "Set clock"); button(162, 194, 154, 34, String("Screen off: ") + OFF_NAME[offIdx]);
+  button(4, 194, 102, 34, "Set clock"); button(109, 194, 102, 34, "WiFi"); button(214, 194, 102, 34, String("Off: ") + OFF_NAME[offIdx]);
 }
 
 static void drawClockSet() {
@@ -352,7 +367,7 @@ static void drawSleepInfo() {
   snprintf(b, sizeof b, "%.2f V > %.2f V    LoRa sleep: %s", r.mv0 / 1000.0f, r.mv1 / 1000.0f, r.lora ? "yes" : "NO");
   text(b, 160, 121, &fonts::DejaVu12, C_DIM, middle_center);
   if (r.measured) snprintf(b, sizeof b, "Clock was %.1f s %s", fabsf(r.err), r.err >= 0 ? "slow" : "fast");
-  else snprintf(b, sizeof b, netSsid.length() ? "Measuring via WiFi..." : "No wifi.txt: not measured");
+  else snprintf(b, sizeof b, haveNet() ? "Measuring via WiFi..." : "No WiFi set: not measured");
   text(b, 160, 140, &fonts::FreeSansBold9pt7b, C_WARN, middle_center);
   // info diagnosis: penyebab reset dan penyebab bangun
   snprintf(b, sizeof b, "rst %d / wake %d", (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
@@ -382,9 +397,9 @@ static void drawWeather() {
   }
   page = constrain(page, 0, wxPages(n) - 1);
   String city = cityName();
-  const char *note = !netSsid.length() ? "No wifi.txt on SD card" : net.busy || netDue ? "Loading..."
+  const char *note = !haveNet() ? "No WiFi set up (Settings)" : net.busy || netDue ? "Loading..."
                      : net.failed ? "No connection. Tap Refresh." : "No data. Tap Refresh.";
-  renderHours(g, {h, n, page, city.c_str(), note, net.busy || (netDue && netSsid.length())});
+  renderHours(g, {h, n, page, city.c_str(), note, net.busy || (netDue && haveNet())});
 }
 
 static void draw() {
@@ -404,6 +419,19 @@ static void draw() {
     case CHESS: renderChess(g, chs, chessLevel == 3 ? chessDuo : chessTally, chessLevel, chessLevel == 3); break;
     case SLEEPINFO: drawSleepInfo(); break;
     case WEATHER: drawWeather(); break;
+    case WIFI: {
+      const char *st = !haveNet() ? "Up to 4 networks. 2.4 GHz only." : net.busy || netDue ? "Connecting..."
+                       : net.failed ? "Failed: check password or hotspot" : netUsed[0] ? "Time and weather updated" : "Up to 4 networks";
+      renderWifi(g, wifiSaved, wifiFile.ssid, netUsed, wifiSure, st);
+    } break;
+    case WIFISCAN:
+      page = constrain(page, 0, max(0, (scanN - 1) / SCAN_ROWS));
+      renderScan(g, scanList, scanN, page, scanWanted || (net.busy && !scanN), wifiSaved);
+      break;
+    case WIFIKEY:
+      renderKeyboard(g, kb, kbName ? "Network name" : newSsid, kbName ? "Next" : "Save",
+                     kbName ? "type the WiFi name" : "password (empty if open)");
+      break;
     case SUDOKU: renderSudoku(g, sdk, sdkSel); break;
     case SDKMENU: renderSudokuMenu(g, sdk); break;
     case PRAYER: drawPrayer(); break;
@@ -421,6 +449,7 @@ static void draw() {
 
 // ---------- Sentuhan ----------
 static void startSleep(bool test);
+static void notice(const char *a, const char *b);
 static void go(Screen s) { scr = s; page = 0; dirty = true; }
 static bool in(int x, int y, int bx, int by, int bw, int bh) { return x >= bx && x < bx + bw && y >= by && y < by + bh; }
 static void openClock() {
@@ -435,6 +464,8 @@ static void tap(int x, int y) {
   dirty = true;
   if (scr == ALERT) { if (in(x, y, 60, 170, 200, 50)) { audioStop(); go(HOME); } return; }
   if (scr == POMOSET && in(x, y, 0, 0, 76, 40)) { go(POMO); return; }
+  if (scr == WIFI && in(x, y, 0, 0, 76, 40)) { go(SETTINGS); return; }
+  if ((scr == WIFISCAN || scr == WIFIKEY) && in(x, y, 0, 0, 76, 40)) { scanWanted = false; wifiSure = -1; go(WIFI); return; }
   bool calcScr = scr == CALC;   // tombol Home kalkulator lebih sempit dan tinggi
   if (scr == LIBRARY && in(x, y, 0, 0, 76, 40)) { go(PLAYER); return; }
   bool board = scr == MINES || scr == FOUR || scr == TOE || scr == CHESS;   // pojok kiri atas = papan
@@ -634,6 +665,41 @@ static void tap(int x, int y) {
         else page++;   // dibatasi saat digambar
       }
       break;
+    case WIFI: {
+      int sure = wifiSure; wifiSure = -1;
+      if (y >= 198) {
+        if (x >= 160) netDue = true;
+        else if (wifiSaved.n >= WIFI_MAX) notice("List is full", "Delete a network first");
+        else { go(WIFISCAN); askScan(); }
+      } else if (x >= 250 && y >= 42) {
+        int i = (y - 42) / 36;
+        if (i < wifiSaved.n) {
+          if (sure == i) { wifiSaved.remove(i); wifiSave(); } else wifiSure = i;
+        }
+      }
+    } break;
+    case WIFISCAN:
+      if (y >= 194) {
+        if (x < 108) askScan();
+        else if (x < 212) { kbName = true; kb.start(32); go(WIFIKEY); }
+        else page = (page + 1) * SCAN_ROWS < scanN ? page + 1 : 0;
+      } else if (y >= 42 && !net.busy && !scanWanted) {
+        int i = page * SCAN_ROWS + (y - 42) / 38;
+        if ((y - 42) / 38 < SCAN_ROWS && i < scanN) {
+          askPassword(scanList[i].ssid);
+          if (scanList[i].open && wifiSaved.add(newSsid, "")) { wifiSave(); netDue = true; go(WIFI); }
+          else go(WIFIKEY);
+        }
+      }
+      break;
+    case WIFIKEY:
+      if (in(x, y, 244, 0, 76, 40)) {
+        if (kbName) { if (kb.text[0]) askPassword(kb.text); }
+        else if (kb.text[0] && strlen(kb.text) < 8) notice("Password too short", "WiFi needs at least 8");
+        else if (wifiSaved.add(newSsid, kb.text)) { wifiSave(); netUsed[0] = 0; netDue = true; go(WIFI); }
+        else notice("List is full", "Delete a network first");
+      } else kbTap(kb, x, y);
+      break;
     case SETTINGS:
       if (in(x, y, 4, 42, 312, 34)) cfg.fajr = cfg.fajr == 20 ? 18 : 20;
       else if (y >= 80 && y < 114) { cfg.bright = constrain(cfg.bright + (x < 160 ? -30 : 30), 30, 240); lcd.backlight().setBrightness(cfg.bright); }
@@ -644,7 +710,8 @@ static void tap(int x, int y) {
         else startSleep(true);
       }
       else if (y >= 194 && y < 228) {
-        if (x < 160) { openClock(); break; }
+        if (x < 108) { openClock(); break; }
+        if (x < 212) { wifiSure = -1; go(WIFI); break; }
         offIdx = (offIdx + 1) % 3; prefs.putUChar("off", offIdx);
       }
       save(); break;
@@ -813,7 +880,7 @@ static void peekLoop() {
   if (!peek) return;
   if (scr != SLEEPINFO) { peek = false; return; }
   uint32_t t = millis() - peekSince;
-  bool measuring = netSsid.length() && !sleepLog[0].measured;
+  bool measuring = haveNet() && !sleepLog[0].measured;
   if (t < 10000 || (measuring && t < 25000)) return;
   goSleep();
 }
